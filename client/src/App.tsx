@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.0.1";
 
 /* 抖音萌宠视频流水线（通用版）
    选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
@@ -732,7 +732,25 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 图生图参考：空间生图接口不支持传入参考图片时，不要假装像素级参考；分镜图走上面的旁聊交接（素材落盘+提示词引用文件路径+助手直接保存分镜图+进分镜图步自动检测目录折叠已完成镜，不上传回填、不手动标记）。资产图在空间内用 Muse 原生生图；只有空间内生成带不了参考图像素时，才临时把参考图识图成描述带入（第一步上传三视图不识图）。封面和分镜图一样走旁聊交接（复制含素材完整路径的提示词、助手真参考资产文件生成、用户上传回填选定），不要在空间里生成封面、不要给封面候选标「与资产图一致」。设置页只留「拿去其他 Muse 用」一整块（复制建厂文本、导入项目 JSON），不要做生图参考方式/外部接口设置块，不要让用户填 Base URL/模型/API Key。
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
-- 版本管理（重要，别的 Muse 更新源码靠它）：空间有语义化版本号，当前基线 v1.0.0（2026-12-20）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码根目录另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（更新流程）。以后每次改空间必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.0.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥）。别的 Muse 拿到新版复刻包更新本地空间时：先看版本号比对（新包不高于本地不要降级覆盖），读 CHANGELOG 本地版之后每条，备份本地数据，只替换源码文件、保留本地项目数据与图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除），只跑新增迁移，按验收清单自测，汇报旧版→新版。这条规则同时写进 AGENTS.md 与安装说明，更新时不要删掉。`;
+- 版本管理与同步更新（重要，别的 Muse 拉源码/更新靠它）：空间有语义化版本号，当前 v1.0.1（2026-12-20，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline（main 分支），根目录 SYNC.md 写明同步机制，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：连同一 GitHub 账号并授权该仓库→拉取 main 全部源码→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。同步更新机制：每次打开空间工作前或用户说更新时，先读仓库 VERSION 与本地比对，新版则拉取、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.0.1.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间/同步更新指令」按钮，「关于」显示仓库地址与同步说明。`;
+
+const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间，并按同步机制保持更新：
+
+仓库：BooleanChar12/douyin-pet-pipeline（私有仓库，main 分支，https://github.com/BooleanChar12/douyin-pet-pipeline）
+这是源码的唯一源头，只含代码与规则，不含项目数据、图片或密钥；建出来是空工厂属预期。
+
+首次安装：
+1. 先连接与仓库所有者相同的 GitHub 账号，并在授权选仓库时勾上 douyin-pet-pipeline；连不上或没授权到这个仓库就先停下告诉我差这一步，不要凭提示词重建、不要拿旧包冒充最新版。
+2. 拉取 main 分支全部源码，先读根目录 VERSION、CHANGELOG.md 最新一条和 SYNC.md（同步机制全文，以它为准）。
+3. 新建 fullstack TypeScript 空间「抖音萌宠视频流水线」，逐文件照抄源码一字不改、不自由发挥（不重构不改名不优化不增删功能）；唯一适配是 slug 不同时改 space.json 的 slug 与 package.json 的 name 后缀，platformVersion 不手动改。依赖版本照 package.json，迁移按 drizzle/ 文件名顺序全跑，初始数据库为空不种子示例。
+4. 记录本地 VERSION：VERSION 文件、space.json 的 version、App.tsx 的 APP_VERSION 三处一致，设置页「关于」显示同版本号。
+5. 按仓库/复刻包安装说明的验收清单逐项自测，汇报：新空间 slug、本地版本号、与仓库源码逐行差异（应只有 slug 两处或为零）、验收逐项结果、未验证项。
+
+同步更新机制（以后每次都这样）：
+- 每次打开这个空间开始工作前，或我说「更新/同步/拉最新版」时，先读仓库 main 的 VERSION 与本地比对。
+- 无新版（仓库版本≤本地）：不动、不降级，我问起就报两个版本号。
+- 有新版：读 CHANGELOG 本地版之后每条（特别看是否动数据结构/迁移说明）→备份本地 app.db、blobs/ 与 ~/workspace/your_files/pet-factory/→拉取只换源码文件、保留本地项目数据与图片绝不覆盖删除→只跑新增迁移→构建并按验收清单自测→汇报旧版→新版、应用的迁移、逐行差异、验收结果、未验证项。
+- 禁止本地私自改源码与仓库分叉：本地与仓库同版本应逐文件一致（slug 两处除外）；我提出本地改动时先汇报我、确认是进仓库的正式改动还是临时试，正式改动升版本号三处同步、写 CHANGELOG、推回仓库 main，其他 Muse 再同步；同步时发现本地文件与仓库同版本却不一致，先报告差异不要直接覆盖。`;
 
 /* ---------------- main ---------------- */
 
@@ -4428,6 +4446,15 @@ export function App() {
           onClick={() => void copyText(BUILD_FACTORY_TEXT, "建厂文本已复制，粘贴给其他 Muse 即可")}>
           复制建厂文本
         </button>
+        <button type="button" aria-label="复制拉仓库建空间同步更新指令" className={`${btnCls} mt-2 w-full py-2.5`}
+          onClick={() => void copyText(SYNC_INSTRUCTION_TEXT, "同步指令已复制，粘贴给其他 Muse 即可拉仓库建空间并同步更新")}>
+          复制拉仓库建空间 / 同步更新指令
+        </button>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+          源码在 GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline。把上面这段指令发给
+          另一个 Muse（需连同一 GitHub 账号并授权该仓库），它会拉 main 源码逐文件照抄
+          建一模一样的空间，之后按 SYNC.md 机制比对版本号同步更新、只换源码保留它自己的数据。
+        </p>
         <button type="button" aria-label="导入项目JSON" className={`${btnCls} mt-2 w-full py-2.5`}
           onClick={() => pickFile({ kind: "importProject" })}>
           导入项目 JSON
@@ -4437,8 +4464,11 @@ export function App() {
         <p className="text-[14px] font-medium">关于</p>
         <p className="mt-1 text-[13px]">抖音萌宠视频流水线 v{APP_VERSION}</p>
         <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
-          拿到新版复刻包更新时，先比对这里的版本号，只替换源码文件、保留本地项目数据与图片，
-          跑新增迁移后按验收清单自测（详见源码 UPDATE.md 与 CHANGELOG.md）。
+          源码唯一源头：GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline（main）。
+          同步更新先比对这里的版本号与仓库 VERSION，新版才拉取、只替换源码文件、
+          保留本地项目数据与图片，跑新增迁移后按验收清单自测并汇报旧版→新版；
+          无新版不动，禁止本地私改源码与仓库分叉（详见源码 SYNC.md、UPDATE.md
+          与 CHANGELOG.md，复刻包 zip 只当离线备份）。
         </p>
       </div>
     </div>

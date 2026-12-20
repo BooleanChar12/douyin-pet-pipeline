@@ -24,11 +24,20 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
 
 ## 版本管理（每次改空间必须遵循）
 
-当前基线 v1.0.0（2026-12-20）。版本号三处同步：根目录 `VERSION` 文件、
+当前版本 v1.0.1（2026-12-20，基线 v1.0.0）。版本号三处同步：根目录 `VERSION` 文件、
 `space.json` 的 `version` 字段、`client/src/App.tsx` 的 `APP_VERSION` 常量
 （设置页「关于」与首页页脚显示）。
 
-以后每次改这个空间，必须同时做完四件事，缺一不可：
+源码唯一源头是 GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline
+（main 分支），同步机制全文见根目录 `SYNC.md`：别的 Muse 首次安装先连
+同一 GitHub 账号并授权该仓库、拉取 main 全部源码、逐文件照抄创建
+fullstack 空间（不自由发挥）、记录本地 VERSION、按验收清单自测汇报；
+以后每次打开空间工作前或用户说更新时，先读仓库 VERSION 与本地比对，
+新版则拉取、只换源码保留本地项目数据图片、跑新增迁移、看 CHANGELOG、
+自测汇报旧→新，无新版不动不降级。禁止本地私自改源码与仓库分叉，
+本地改动先汇报用户。复刻包 zip 只当离线备份。
+
+以后每次改这个空间，必须同时做完五件事，缺一不可：
 
 1. 升版本号：修 bug 升补丁号（如 1.0.0 → 1.0.1）、新功能升次版本
    （1.0.0 → 1.1.0）、大改（步骤顺序/数据结构不兼容/推倒重做）升主版本
@@ -37,11 +46,13 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
    是否动数据结构 / 迁移说明。
 3. 重新打复刻包到 `~/workspace/your_files/content-factory/`，
    文件名带版本号：`抖音萌宠视频流水线-复刻包-vX.Y.Z.zip`，
-   包内含 VERSION / CHANGELOG.md / UPDATE.md / 安装说明 / 文件清单与哈希，
-   只含代码与规则，不含项目数据、图片、视频、API Key 或密钥。
+   包内含 VERSION / CHANGELOG.md / UPDATE.md / SYNC.md / 安装说明 /
+   文件清单与哈希，只含代码与规则，不含项目数据、图片、视频、API Key 或密钥。
 4. 同步建厂模板（空间内 BUILD_FACTORY_TEXT 与外部模板文件）与本文件，
    规则不要删。
+5. 把源码推回 GitHub 仓库 main（BooleanChar12/douyin-pet-pipeline，
+   推之前先拉最新确认没覆盖别人的新版），别的 Muse 按 `SYNC.md` 同步。
 
-别的 Muse 拿到新版复刻包更新本地空间时，按 `UPDATE.md` 走：先比对版本号，
+别的 Muse 更新本地空间时优先按 `SYNC.md` 从仓库拉取（先比对版本号，
 只替换源码文件、保留本地项目数据与图片，跑新增迁移，按验收清单自测，
-汇报旧版 → 新版。
+汇报旧版 → 新版）；拉不到仓库才用复刻包，按 `UPDATE.md` 走。

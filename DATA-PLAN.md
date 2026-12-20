@@ -282,3 +282,8 @@
 - 新增 CHANGELOG.md（语义化版本规则 + v1.0.0 条目：版本/日期/改了什么/是否动数据结构否/迁移说明无新增迁移）与 UPDATE.md（别的 Muse 更新流程：先比对版本号不降级、读 CHANGELOG、备份、只替换源码保留 app.db/blobs/pet-factory 数据、只跑新增迁移、按验收清单自测、汇报旧版→新版）。
 - 以后每次改空间必须升版本（修bug补丁号/新功能次版本/大改主版本）、三处同步、写 CHANGELOG、重新打文件名带版本号的复刻包；规则写进 AGENTS.md、空间内 BUILD_FACTORY_TEXT、外部建厂模板与复刻包安装说明，别的 Muse 更新时也遵循。
 - 重新打包 抖音萌宠视频流水线-复刻包-v1.0.0.zip 到 content-factory 目录，包内根目录与源码/ 均含 VERSION/CHANGELOG.md/UPDATE.md。不动数据结构、无新增迁移。
+
+## 2026-12-20 同步更新机制 v1.0.1（用户问仓库建好后别的 Muse 怎么拉去建一模一样的空间）
+- GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline（main，v1.0.0 已推）定为源码唯一源头，复刻包 zip 降为离线备份。新增根目录 SYNC.md：首次安装（连同一 GitHub 账号并授权该仓库→拉取 main 全部源码→逐文件照抄创建 fullstack 空间不自由发挥、slug 两处系统强制适配→记录本地 VERSION 三处一致→按验收清单自测汇报）；同步更新（每次打开空间工作前或用户说更新时先读仓库 VERSION 与本地比对，新版拉取只换源码保留 app.db/blobs/pet-factory 本地数据、跑新增迁移、看 CHANGELOG、自测汇报旧→新；无新版不动不降级；同版本本地文件不一致先报告不直接覆盖）；禁止本地私自改源码与仓库分叉，本地改动先汇报用户，正式改动升版本+CHANGELOG+复刻包+推回仓库 main。
+- UPDATE.md 头部改仓库优先+离线包兜底，AGENTS.md 改五件事（加推回仓库），建厂模板（空间内 BUILD_FACTORY_TEXT 版本管理条+新增 SYNC_INSTRUCTION_TEXT 一键复制指令、外部模板文件）、space.json 描述同步。设置页「拿去其他 Muse 用」新增「复制拉仓库建空间/同步更新指令」按钮，「关于」显示仓库地址与同步说明。
+- 版本升 v1.0.1 三处同步（VERSION/space.json/App.tsx APP_VERSION），CHANGELOG 加 v1.0.1 条目，重新打 抖音萌宠视频流水线-复刻包-v1.0.1.zip（包内根目录与源码/ 均含 SYNC.md）。不动数据结构、无新增迁移、不改流水线功能。推仓库由主 agent 完成。
