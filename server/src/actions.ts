@@ -91,27 +91,36 @@ function denoiseInstruction(denoise: number): string {
   return `STRICT REFERENCE LOCK: the reference images are the single source of truth — reproduce the exact same subject, scene and props as shown, never redesign, beautify or recolor anything. Denoise ${denoise.toFixed(2)} only controls composition: ${composition}; identity must not drift at all.`;
 }
 
-/* 真实手机拍摄风格基线（v1.3.0，全流水线统一）：所有生成的图片和
-   视频都追求真实世界里真人拿手机拍到的画面。服务端在每次资产生图
-   时无条件拼入，不依赖客户端传的 style；分镜图/封面/视频任务包在
-   客户端模板里带同一基线。镜头身份不变：萌宠自拍/三脚架/第三人称
-   手机跟拍，镜头后的人不入画、不提主人身份。 */
-const REAL_PHONE_BASELINE =
-  "REAL SMARTPHONE PHOTO BASELINE (applies to every generated image and video in this pipeline): the result must look like a real photo/video a person shot on a phone in the real world — phone main-camera perspective (natural near-far proportions, slight wide-angle edge perspective), only the light already in the scene (window daylight or real indoor practical light, directional with natural falloff, slight mixed color temperature, unfilled shadows, highlights not blown out), individual fur strands with natural flyaways, real eye reflections, true nose/paw-pad/fabric/material texture, lived-in clutter and traces of everyday use, mostly deep smartphone depth of field (background only slightly soft when close, no cinematic bokeh), slightly imperfect candid framing. No beauty filter or airbrushed smoothing, no studio lighting, no excessive cinematic color grade, no overdone HDR. Camera identity stays pet selfie / tripod / third-person phone follow shot; the person behind the phone never appears and no owner identity is mentioned.";
-const REAL_PHONE_NEGATIVE =
-  "3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, studio lighting, staged studio shoot, excessive cinematic color grading, overdone HDR, artificial AI-generated look, floating subject, floating objects, deformed paws, extra limbs";
+/* 资产锁定生成风格（v1.4.1 起，用户发参考图定调）：明亮奶油风家居
+   杂志感——米白/奶油色墙面、浅木地板与家具、米白布艺配一个芥末黄
+   抱枕点缀、浅木茶几、黄麻地毯、落地窗白纱帘、阳光斜洒进来、墙上
+   细木框抽象画、角落一盆绿植；整体干净整洁、光线明亮柔和、色彩
+   清爽低饱和，像家居杂志/宜家样板间照片，家具崭新无磨损、无杂物。
+   资产图是参考素材，统一按这个基调：奶油明亮、干净整洁、样板间
+   质感；场景资产尤其如此（按场所类型适配奶油明亮基调，不把客厅
+   家具硬塞进教室/街道），角色/道具同样明亮干净精致（奶油米白干净
+   背景、明亮柔和光）。不加环境杂物/生活痕迹/磨损破旧感，不追求
+   手机随手拍的真实杂乱（太真实会让素材显得破旧）。服务端在每次资产生图时无条件拼入，不依赖客户端 style。
+   真实手机拍摄基线只保留在成片画面：分镜图/封面/视频任务包（客户端
+   模板）与成片想象/分镜文本（REAL_PHONE_GUIDE）。负向词保留动画/CGI/
+   塑料感等身份类，另加杂物/磨损/破旧类防素材显旧；干净整洁、柔和
+   均匀光不拦截。 */
+const ASSET_CLEAN_BASELINE =
+  "BRIGHT CREAM HOME-MAGAZINE ASSET STYLE (asset-locking step only — this image is reference material, not a candid phone snapshot): bright, clean, tidy and refined with a warm cream palette, like a home-magazine / IKEA showroom photo — cream and off-white tones, light natural wood, cream fabric, warm jute and natural fibers, one soft mustard-yellow accent, sheer white curtains, bright soft daylight slanting in, fresh low-saturation colors, brand-new furniture and objects with no wear and no clutter. Crisp, well-defined materials and textures; everything clean and like-new unless the story explicitly requires otherwise. Photorealistic and polished — real fur, real materials, real places and objects — but groomed, tidy and presentable: NO everyday clutter, NO traces of use, NO scuffs, stains, wear, shabbiness or worn-out look, and no candid smartphone-snapshot messiness. Scenes follow this tone most fully, adapted to the place (a classroom or street keeps the bright cream light, tidy showroom order and low-saturation palette without forcing living-room furniture into it); character and prop assets keep the same bright cream tone — clean cream/off-white background, bright soft daylight, refined and presentable. (The finished-film frames — storyboard images, cover and video — keep the real smartphone-photo look; only these locked asset reference images use this bright cream style.)";
+const ASSET_NEGATIVE =
+  "3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, excessive cinematic color grading, overdone HDR, artificial AI-generated look, clutter, mess, dirty, stained, scuffed, worn, shabby, worn-out, traces of everyday use, floating subject, floating objects, deformed paws, extra limbs";
 
 const ISOLATION: Record<string, { rule: string; negative: string }> = {
   "asset-character": {
-    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one real pet from front, side and back views side by side (a three-view reference sheet), full body in each view, identical identity/colors/accessories in all three views, on a clean plain light background lit by soft existing daylight (no studio backdrop gradient, no studio lighting). Each view must look like a real smartphone photo of a living animal — individual fur strands with natural flyaways, real eye reflections, true nose/paw texture, slight natural asymmetry — never a 3D model, plush toy, mascot render or illustration. This character is a little person living a full human life; identity and anatomy follow the reference/story exactly. No scene, no furniture, no props beyond what the character itself wears, no other animals, no people. This image defines the character material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one real pet from front, side and back views side by side (a three-view reference sheet), full body in each view, identical identity/colors/accessories in all three views, on a clean cream/off-white background in bright, soft daylight. Each view shows a clean, groomed, photorealistic living pet — fluffy well-kept fur with individual strands, bright clear eyes with real reflections, clean nose/paw texture — like a polished character reference sheet, never a 3D model, plush toy, mascot render or illustration, and never dirty, matted or shabby. This character is a little person living a full human life; identity and anatomy follow the reference/story exactly. No scene, no furniture, no props beyond what the character itself wears, no other animals, no people. This image defines the character material; it is NOT a story moment.",
     negative: "other animals, people, scene background, furniture, landscape, extra characters",
   },
   "asset-scene": {
-    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a real smartphone photo showing ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. It is a real lived-in human-life place at real scale, never a pet corner, miniature set, showroom or interior-design render: keep everyday clutter, scuffs, cables, worn edges and traces of use, lit only by the light already there. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the real empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a clean, bright, tidy photorealistic image showing ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. It is a real human-life place at real scale, never a pet corner or miniature set, presented in bright cream home-magazine / showroom style: cream and off-white walls, light wood floor and furniture, cream fabric with one soft mustard-yellow accent, jute or natural-fiber textures, sheer white curtains where there are windows, bright soft daylight slanting in, a thin wood-framed abstract picture and a green plant in the corner where they fit the place, fresh low-saturation colors, brand-new furniture with clean surfaces and everything neatly in place — photorealistic, never a CGI or interior-design render, and with NO clutter, scuffs, stains, wear or traces of use making it look shabby. Adapt the cream bright tone to the place type; do not force living-room furniture into a place that is not a living room. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the real empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
     negative: "cat, dog, pet, animal, kitten, puppy, people, person, character, mascot, creature, silhouette, face, eyes, paws, fur",
   },
   "asset-prop": {
-    rule: "ASSET IMAGE — PROP ONLY: a real smartphone photo of ONLY this single prop/object, the WHOLE object, centered, on a plain real surface in existing natural light with a soft real shadow (not a glossy e-commerce studio shot), at its correct real-world form and scale as the story context requires (a vehicle is a full-size vehicle filling the frame, never a toy or miniature model unless the story explicitly says toy/model). Show true material texture, seams, wear and small imperfections — never a 3D render, plastic replica or product advertisement. No animal, no pet, no people, no scene, no furniture, no other objects. This image defines the prop material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — PROP ONLY: a clean, polished product-reference photo of ONLY this single prop/object, the WHOLE object, centered, on a clean cream/off-white background or light wood surface in bright, soft daylight with a gentle soft shadow, at its correct real-world form and scale as the story context requires (a vehicle is a full-size vehicle filling the frame, never a toy or miniature model unless the story explicitly says toy/model). Show it in clean, brand-new condition with crisp material texture, clear details and fresh low-saturation colors in the same bright cream tone — never a 3D render, plastic replica, or a worn, shabby used item (unless the story explicitly says it is old/worn). No animal, no pet, no people, no scene, no furniture, no other objects. This image defines the prop material; it is NOT a story moment.",
     negative: "animal, pet, cat, dog, people, person, character, scene background, furniture, other objects, hands",
   },
 };
@@ -122,12 +131,12 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
   // 资产卡没有锁定特征描述：资产生图靠剧本+成片想象稿故事上下文判断这项
   // 资产在剧情里是什么。参考图识图描述（空间内带不了像素时的通道）
   // 只保留一份，不再叠加任何文字复述。
-  const parts: string[] = [iso.rule, REAL_PHONE_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
+  const parts: string[] = [iso.rule, ASSET_CLEAN_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
   if (input.style.trim()) parts.push(`Style: ${input.style.trim()}`);
   if (input.prompt.trim()) parts.push(`Subject: ${input.prompt.trim()}`);
   if (input.storyContext?.trim()) {
     parts.push(
-      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the real-smartphone-photo baseline (if it asks for cartoon/CGI/studio/plastic looks, render the closest real-photo version instead).",
+      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the bright cream home-magazine asset style (if it asks for cartoon/CGI/plastic looks, render the closest clean photorealistic version instead; make it worn, shabby or messy only if the user explicitly asks for that condition).",
       "FORM AND SCALE MUST MATCH THE STORY ROLE: a vehicle the pet rides in, waits for or boards is a REAL full-size vehicle, never a toy, model, miniature or replica — unless the story explicitly says it is a toy/model/miniature, in which case draw exactly that toy/model. Same logic everywhere: food is real food at a real portion (not a plastic replica), buildings/furniture/tools are the real things at real scale, unless the story explicitly says toy/model/miniature. Never shrink a real thing into a cute miniature version.",
       "If a reference-image description below defines this subject's identity, identity follows the reference; the story context then only clarifies role and setting, never overrides the reference.",
       `--- story context ---\n${input.storyContext.trim()}\n--- end of story context ---`,
@@ -142,7 +151,7 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
     if (bits.length > 1) parts.push(bits.join("; ") + ".");
   }
   if (input.references.length > 0) parts.push(denoiseInstruction(input.denoise));
-  const negatives = [input.negative.trim(), iso.negative, REAL_PHONE_NEGATIVE, "text, watermark, logo"].filter(Boolean).join(", ");
+  const negatives = [input.negative.trim(), iso.negative, ASSET_NEGATIVE, "text, watermark, logo"].filter(Boolean).join(", ");
   parts.push(`Do NOT include: ${negatives}`);
   parts.push(VARIATIONS[variation] ?? VARIATIONS[0]!);
   parts.push("Single image, no text, no watermark, no logo, no border frame.");
@@ -223,14 +232,16 @@ const VISION_GUIDE = `成片想象稿（先想象后制作，重要）：不要�
 - 开头先一句总观感+总时长（如「一条约25秒的治愈日常，早上赖床闹脾气，出门后越逛越开心，结尾瘫在沙发上收尾」）。总时长由内容定，Muse 一次最多生成30秒视频，30秒内尽量一口气生成完，不要为了凑时长拉长、也不要把内容压碎。
 - 然后按时间段从头到尾写画面流（0-10秒…、10-20秒…这样的大段，不要切成3秒小段）：每段看到什么画面、萌宠在做什么连续动作、镜头怎么走（静止/缓推/跟拍/一镜到底顺过去）、节奏是舒缓还是紧凑、哪里停顿留白、情绪和表情是什么状态、肢体动作怎么演（按真人表演写，该夸张就夸张、该平静就平静）、叫声或台词歌词、字幕落点。
 - 结尾写清最后停在什么画面、观众看完什么感觉。
-- 全程按真实手机拍摄想象（重要）：画面是真人拿手机在真实生活里跟拍到的——场景现有光源（窗边自然光/室内真实灯光，有明暗衰减）、真实毛发与材质、环境杂物与生活痕迹、手机主摄透视与深景深、手持微晃与构图修正、快速动作的真实运动模糊。不要想象成动画、CG 渲染、影棚棚拍或电影调色大片；想象稿里不要出现动画风/卡通风格/3D渲染/影棚布光/电影调色这类说法。
+- 全程按真实手机拍摄想象（重要）：画面是真人拿手机在真实生活里跟拍到的——场景现有光源（窗边自然光/室内真实灯光，有明暗衰减，但光线充足清爽不昏暗）、真实毛发与材质、环境干净明亮整洁、家具崭新整洁（clean bright tidy home, fresh and well-kept；真实但整洁，真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗）、手机主摄透视与深景深、手持微晃与构图修正、快速动作的真实运动模糊。不要想象成动画、CG 渲染、影棚棚拍或电影调色大片；想象稿里不要出现动画风/卡通风格/3D渲染/影棚布光/电影调色这类说法。
 想象稿是后面一切的依据：分镜时长、切镜点、表演、运镜都从它来，不许分镜和想象稿各说一套。`;
 
 const SHOT_TIMING_GUIDE = `分镜时长（重要，按剧本内容定，不要拆碎镜）：Muse 一口气最多能生成30秒视频，分镜就按这个能力拆——优先5秒、10秒左右一个分镜，可以更长（12秒、15秒、20秒），内容连贯时甚至一镜到底（一镜20-30秒）。禁止默认拆成一堆2-3秒的碎镜：每镜至少5秒，单镜最长30秒。一个分镜可以包含一串连续动作和表情变化（如走过去→停下闻→抬头反应），在 action 里按先后写清这串动作，不要一个小动作就切一镜。切镜只发生在真需要的时候：换场景、换景别看细节、时间跳跃、笑点需要切近景；同一场景同一串动作能一镜走完就一镜走完。总时长由内容定：简单治愈日常15-25秒、剧情完整约30秒，内容实在长才超过30秒（视频分组单组最长30秒）。时长要匹配动作量（Muse Video 2 写法）：约10秒是提示词遵循最佳区间，动作多的内容优先拆成约10秒一镜/一组，长镜（15秒以上）只适合单一连续动作，不要把三四段不同动作塞进一个长镜；20秒以上的组模型可能自行加跳切，单一连续动作一镜到底时任务包会明说 one continuous shot, no cuts。30秒的视频通常只有3-5镜，甚至1镜。duration 填整数秒（5/8/10/12/15/20/30这类），group 按累计时长分组、每组不超过30秒（总时长≤30秒就只有1组）。`;
 
-/* 真实手机拍摄（v1.3.0）：想象稿/分镜/运镜/资产增强都按真实世界
-   手机实拍写，与客户端分镜图/封面/视频任务包模板同一基线。 */
-const REAL_PHONE_GUIDE = "真实手机拍摄基线（硬规则）：生成的图片和视频统一追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温），真实毛发一根根分明、真实材质纹理与生活痕迹、环境真实杂物，手机主摄透视与深景深为主，视频带手持微晃、构图修正、真实运动模糊与毛发动态，不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。禁止把画面写成动画/卡通/插画/3D渲染/CGI/建模/影棚棚拍/塑料玩偶感；分镜字段（动作/定格瞬间/景别/运镜/场景/衔接）和想象稿里不要出现动画风、卡通风格、3D渲染、CGI、影棚布光、棚拍、电影调色、塑料感、玩偶感、过度磨皮、美颜滤镜这类风格说法（剧情里出现动画片/卡通图案/玩偶道具本身可以，但不要当画面风格），视频步一致性自检会拦截这类词。";
+/* 真实手机拍摄（v1.3.0，v1.4.1 起只管成片画面）：想象稿/分镜/运镜按
+   真实世界手机实拍写，与客户端分镜图/封面/视频任务包模板同一基线。
+   资产锁定步除外：资产图按干净设定图/产品图风格（ASSET_CLEAN_BASELINE），
+   资产增强融合也按干净风格，不带成片的杂物痕迹。 */
+const REAL_PHONE_GUIDE = "真实手机拍摄基线（硬规则，只管成片画面——成片想象稿/分镜/分镜图/封面/视频）：成片画面统一追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温），真实毛发一根根分明、真实材质纹理，干净明亮护栏（重要）：环境干净明亮整洁、家具崭新整洁、光线充足清爽（正向写 clean bright tidy home, fresh and well-kept），真实但整洁——真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗，负向加 shabby/worn/dirty/cluttered/dim，避免成片破旧；手机主摄透视与深景深为主，视频带手持微晃、构图修正、真实运动模糊与毛发动态，不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。禁止把画面写成动画/卡通/插画/3D渲染/CGI/建模/影棚棚拍/塑料玩偶感；分镜字段（动作/定格瞬间/景别/运镜/场景/衔接）和想象稿里不要出现动画风、卡通风格、3D渲染、CGI、影棚布光、棚拍、电影调色、塑料感、玩偶感、过度磨皮、美颜滤镜这类风格说法（剧情里出现动画片/卡通图案/玩偶道具本身可以，但不要当画面风格），视频步一致性自检会拦截这类词（只查成片画面）。资产锁定步除外：资产图（角色/场景/道具）是参考素材，按明亮奶油风家居杂志/样板间质感生成——米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、家具崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致，不加环境杂物/生活痕迹/磨损破旧感；不要把成片的杂物痕迹要求带进资产图，也不要因为资产图干净就把成片画面写成样板间，资产步干净整洁不拦截。";
 
 /* 剧本最佳实践（v1.4.0）：短视频结构骨架——钩子→铺垫/情境→升级
    （2-3个递进）→高潮/兑现→结尾（循环或互动）。剧本仍是一段话，
@@ -829,7 +840,7 @@ export const Actions = {
   }),
 
   runGenerate: defineAction({
-    description: "真实生成两张候选图（部分成功保留成功图）。全部生成图统一真实手机拍摄风格（真实世界实拍、场景现有光源、真实毛发与材质、手机透视与深景深，不过度磨皮美颜、不用影棚布光，负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/影棚棚拍/过度电影调色/HDR过度/AI感/漂浮/畸形爪子）。资产图（角色三视图真实宠物照片质感非建模图/空场景真实生活空间照片/道具真实物品照片，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
+    description: "真实生成两张候选图（部分成功保留成功图）。这是资产锁定步生图，风格是明亮奶油风家居杂志/样板间质感（米白奶油色墙面、浅木地板家具、米白布艺配芥末黄点缀、黄麻地毯、白纱帘、阳光斜洒、细木框抽象画、角落绿植，色彩清爽低饱和、家具崭新无磨损无杂物；场景尤其如此，角色/道具同样明亮干净精致；不追求手机随手拍的真实杂乱，真实手机拍摄只保留在分镜图/封面/视频成片），负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/杂物/磨损/破旧/AI感/漂浮/畸形爪子。资产图（角色三视图干净精致设定图/空场景干净整洁的场景设定图/道具干净的产品图，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
     request: generateInput,
     response: z.object({
       slots: z.array(slotOut),
@@ -1037,7 +1048,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格字幕叫声，叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。画面风格统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格字幕叫声，叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
     request: z.object({
       kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1104,7 +1115,7 @@ ${empty}`
 ${EXPRESSION_GUIDE}
 ${empty}`
                   : args.kind === "enhance"
-                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定、干净分离与真实手机拍摄基线不让步：增强片段必须保持真实手机照片质感（现有光源、真实毛发/材质、生活痕迹、手机透视与深景深），用户要求动画/卡通/CGI/影棚/塑料玩偶感时改写成最接近的真实照片版本，不要把这类词写进片段。${empty}`
+                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定、干净分离与资产干净风格不让步：增强片段必须保持明亮奶油风家居杂志/样板间质感（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，不加环境杂物/生活痕迹/磨损破旧感；用户明确要求做旧/破旧状态时才按他的来），用户要求动画/卡通/CGI/塑料玩偶感时改写成最接近的干净写实版本，不要把这类词写进片段。${empty}`
                   : args.kind === "extract"
                   ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
                   : `生成抖音发布包：title 标题（一句话带萌宠和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短，悬念标题：只给一半信息、逼人点进来，配故事里情绪最强的一帧做封面；不要把兑现/结局写在封面上剧透）。title 同理带钩子悬念但不剧透兑现，pinned 置顶评论抛能站队的具体互动问题（与剧本互动结尾呼应，没有就新抛一个）。萌宠就是一个小小的人，文案按它的完整人类生活和情绪写，看点正常放大，不把它写成被饲养的宠物。${empty}`;
