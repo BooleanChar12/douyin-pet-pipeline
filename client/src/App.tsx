@@ -1,0 +1,4774 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type ApiResponse } from "./api";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+
+const FIELDS = actionFields<typeof Actions>();
+
+/** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
+ *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
+ *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
+const APP_VERSION = "1.0.0";
+
+/* 抖音萌宠视频流水线（通用版）
+   选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
+   → 成片想象（先想象做好后的成片，写成想象稿）
+   → 资产锁定（依据剧本+想象稿提取角色/场景/道具，干净分离）
+   → 分镜拆解（按想象稿拆长镜）→ 分镜图融合生成
+   → 视频任务包/成片回填 → 发布包导出
+   新建项目每步为空；没有模板选择、没有模式切换，打开就能做。 */
+
+type StateData = ApiResponse<typeof api, "getState">;
+type Img = StateData["images"][number];
+type AiKind = "topic" | "script" | "vision" | "storyboard" | "camera" | "expression" | "extract" | "publish";
+type AiResult = ApiResponse<typeof api, "aiStage">;
+type View = "home" | "wizard" | "library" | "settings";
+type Purpose = "asset-character" | "asset-scene" | "asset-prop";
+/** 已确认存入助手电脑的一张锁定资产快照（服务端逐张记录）。 */
+type SavedAssetSnap = ApiResponse<typeof api, "getSaveStatus">["savedAssets"][number];
+
+let uidCounter = 100;
+const uid = () => `n${Date.now().toString(36)}${uidCounter++}`;
+
+interface Shot {
+  id: string;
+  code?: string;
+  duration: number;
+  /** 景别+机位角度+起始构图（旧项目里可能混着简写运镜）。 */
+  shotSize: string;
+  /** 运镜：一句话写满方向速度/机位/景别起止/焦点/与动作对位/结尾落点。 */
+  camera: string;
+  /** 神态：大多数镜「无表情，自然状态」即可；只在转折/笑点/高潮处写具体表情（情绪+强度默认1-3+面部动作+身体语言），克制真实不夸张。 */
+  expression: string;
+  action: string;
+  scene: string;
+  continuity: string;
+  subtitle: string;
+  sound: string;
+  /** 旧版上传回填锁定的分镜图图（兼容已有项目展示）；新流程分镜图由助手直接存到助手电脑目录，空间里不存图。 */
+  keyframeImageId: number | null;
+  /** 旧版手动标记（已废弃）：分镜图保存状态改由进入分镜图步时自动检测 keyframes/ 目录决定，此字段只在从未检测过时作临时显示。 */
+  keyframeDone?: boolean;
+  candidates: number[];
+  needsConfirm?: boolean;
+}
+
+/** 复用来源：这项资产是从之前哪个项目的哪件锁定资产复制来的（萌宠宇宙）。
+ *  保存落盘时按 sourcePath → 本项目目标路径复制成独立副本，不是引用，
+ *  源项目以后删除不影响本项目。 */
+interface ReuseSource {
+  projectId: number;
+  projectTitle: string;
+  code: string;
+  name: string;
+  kind: "角色" | "场景" | "道具";
+  sourcePath: string;
+  sourceImageId: number;
+}
+
+interface Asset {
+  id: string;
+  code?: string;
+  kind: "角色" | "场景" | "道具";
+  name: string;
+  /** 角色 = 该萌宠的三视图参考图（一张合图）；场景/道具 = 锁定图。 */
+  imageId: number | null;
+  candidates: number[];
+  /** 从之前项目复用复制来的来源记录；自己生成/上传的为 null。 */
+  reusedFrom?: ReuseSource | null;
+  /** 用户明确说「不用，生成新的」的复用候选 key，之后不再提示这些。 */
+  reuseDismissed?: string[];
+  /** 增强提示词输入：对 AI 生成图不满意时写想要的样子/改哪里，
+   *  点「按增强词生成2张」时 AI 把它增强融合进生图提示词。 */
+  enhancePrompt: string;
+  /** 增强生成记录：每次用了什么增强词、AI 融合成什么、出了哪几张候选。 */
+  enhanceLog: Array<{ text: string; enhanced: string; at: number; imageIds: number[] }>;
+}
+
+interface Scene { id: string; title: string; action: string; dialogue: string; emotion: string }
+
+interface QcResult { pass: boolean; summary: string; issues: Array<{ item: string; ok: boolean; detail: string }> }
+
+interface Project {
+  v: 3;
+  step: number;
+  /** 步骤顺序版本：3=选萌宠→说主题→剧本→成片想象→资产锁定→分镜拆解→
+   *  分镜图→生成视频→发布包（共9步）。旧项目打开时按旧步号映射到
+   *  对应新步骤（2版8步整体后移、更旧版分镜/资产先互换再后移），不丢数据。 */
+  stepOrderV: number;
+  /** 第2步两条路线二选一：manual=我自己想主题（输入+AI想象出选题角度），
+   *  inspire=没灵感 AI 帮我想（选方向出灵感卡，点卡即定主题，不再二次生成）。
+   *  切路线不触发生成，已定主题两边一致。 */
+  topicRoute: "manual" | "inspire";
+  idea: string;
+  /** AI 灵感选定的内容方向（方向库名字，空=不限方向），选题/剧本/分镜都按它走。 */
+  direction: string;
+  topic: string;
+  hook: string;
+  script: string;
+  /** 成片想象稿（先想象后制作）：拆分镜前先想象做好后的成片从头到尾的
+   *  样子（画面流/节奏呼吸/情绪曲线/镜头怎么走/停顿爆发/声音字幕落点），
+   *  存项目可看可改；分镜从想象稿拆，分镜图/视频提示词都以想象稿+分镜为据。 */
+  vision: string;
+  /** 上次拆分镜时所依据的想象稿签名；想象稿改了而分镜没重拆，界面提示，
+   *  且下游提示词签名含想象稿、旧提示词自动标过期。 */
+  shotsVisionSig: string;
+  scenes: Scene[];
+  assets: Asset[];
+  shots: Shot[];
+  publish: { title: string; body: string; tags: string; pinned: string; coverText: string; aiLabel: boolean };
+  groupStatus: Record<string, string>;
+  groupVideos: Record<string, number>;
+  coverImageId: number | null;
+  coverCandidates: number[];
+  qcDone: Record<string, boolean>;
+  qcByImage: Record<string, QcResult>;
+  /** 上次 AI 分析资产时的剧本+想象稿签名；变了进资产步就重新自动分析。 */
+  extractSig: string;
+  /** 已复制出去的分镜图提示词/视频任务包对应的分镜数据签名。
+   *  分镜是唯一数据源：下游提示词全部由分镜结构化字段派生；用户改了
+   *  分镜后签名对不上，旧提示词/旧任务包标已过期，不静默沿用。 */
+  promptSigs: { keyframe: Record<string, string>; video: Record<string, string> };
+}
+
+const STEPS = ["选萌宠三视图", "说主题", "剧本", "成片想象", "资产锁定", "分镜拆解", "分镜图", "生成视频", "发布包"];
+
+/** AI 灵感方向库：按抖音 AI 萌宠爆款形态整理（剧情短剧/连载播放量最高，
+ *  卡点跳舞、开口说话唱歌、拟人日常、旅行打卡、双宠互动、知识小课堂等）。
+ *  voice 方向（唱歌/说话）声音规则不同：写台词歌词+对口型+后期配音；
+ *  其余方向无人声、只有宠物叫声、字幕后期加。 */
+interface DirectionDef { name: string; desc: string; guide: string; voice?: "sing" | "speak" }
+const DIRECTIONS: DirectionDef[] = [
+  { name: "治愈日常Vlog", desc: "自己起床吃饭晒太阳，慢节奏治愈", guide: "萌宠自己过日子的日常流水账：自己起床、做早餐、出门散步、回家晒太阳，一天里几个小片段串起来，镜头自拍/三脚架/第三人称跟拍，情绪温暖、结尾落在自己窝在沙发睡着的治愈画面。" },
+  { name: "第一次挑战", desc: "第一次游泳洗澡坐车，紧张到成功", guide: "第一次做某件事：先抗拒害怕、中间出糗、最后克服成功，反差和成长感是看点，结尾给一个小小的胜利姿势。" },
+  { name: "剧情短剧", desc: "宫斗职场家庭情感，可做连载", guide: "有明确冲突和反转的短剧：身份/立场对立、误会、逆袭或情感抉择，结尾留钩子能接下一集；多只萌宠分角色演对手戏。" },
+  { name: "唱歌对口型", desc: "按抖音热歌榜选歌，对口型唱", voice: "sing", guide: "萌宠对着镜头唱当前抖音热歌：歌名歌手照主题里定的那首（来自热歌榜搜索，不要换歌、不要编造榜单名次），写清唱哪一段（副歌哪句）、为什么适合它唱、表情和身体律动怎么配合，嘴巴开合对口型。" },
+  { name: "卡点跳舞", desc: "跟 BGM 节拍扭动跳舞", guide: "跟着热门 BGM 卡点跳舞：动作简单重复、节拍点明确，中间一个出其不意的搞笑动作是表情点，其余时间自然状态跳就行。" },
+  { name: "开口说话吐槽", desc: "开口吐槽一切：热点、事物、生活", voice: "speak", guide: "萌宠开口说话吐槽：对象任意——时事热点、事物现象、生活里的一切都可以吐槽（天气、物价、堵车、手机、自己上班的日常、网络热梗），不限定主人、也尽量不出现主人；台词短、奶声奶气，每句台词配动作，表情只在包袱处给、克制真实，笑点在台词反差。" },
+  { name: "做饭做家务", desc: "拟人下厨打扫，翻车是笑点", guide: "萌宠拟人做饭/做家务：一本正经地操作、中间翻车出糗、最后端出成果或收拾残局，过程感强。" },
+  { name: "旅行打卡", desc: "自拍视角逛景点、探店", guide: "萌宠旅行自拍打卡：换几个标志性场景、每个场景一个小互动，像真人旅行 Vlog 一样有新鲜感。" },
+  { name: "打工日常", desc: "送外卖当店员，上班摸鱼吐槽", guide: "萌宠打工：有工位/制服感道具，认真干活与偷懒摸鱼的反差，结尾领到奖励或累瘫，带打工人共鸣。" },
+  { name: "双宠互动", desc: "两只斗嘴抢食，闺蜜日常", guide: "两只萌宠互动：性格一动一静，抢食/斗嘴/互相照顾，笑点在两只的反应对比，结尾和好或一起睡。" },
+  { name: "变装秀", desc: "换装走秀、角色扮演", guide: "连续换装走秀：每套造型一个亮相动作，节奏快、造型反差大，表情只在最后一套最惊艳时给。" },
+  { name: "知识小课堂", desc: "英语启蒙、生活小知识", guide: "萌宠当小老师：讲一个简单知识点或几个英文单词，配合道具演示和互动提问，适合亲子向。" },
+  { name: "节日热点", desc: "节气节日、网络热梗", guide: "蹭节日/节气/近期热梗：把萌宠放进节日场景或热梗桥段里，应景、有分享欲。" },
+];
+const directionDef = (name: string): DirectionDef | undefined => DIRECTIONS.find((d) => d.name === name);
+/** 方向对后续生成（选题/剧本/分镜/视频）的硬规则，拼进 AI 上下文。 */
+const directionRule = (name: string): string => {
+  const def = directionDef(name);
+  if (!def) return "";
+  const voice = def.voice === "sing"
+    ? "声音规则（唱歌方向）：剧本要写清唱什么歌、歌词大意和情绪走向；分镜 subtitle 写这一镜的歌词句，sound 写「后期配音演唱+对口型：<歌词>」，action 写嘴巴开合对口型和身体律动；注明后期配音，不要用宠物叫声代替歌词。"
+    : def.voice === "speak"
+      ? "声音规则（说话方向）：剧本要把关键台词写出来；分镜 subtitle 写这一镜的台词，sound 写「后期配音说话+对口型：<台词>」，action 写嘴巴开合对口型，表情只在包袱处、克制真实；注明后期配音，不要用宠物叫声代替台词。"
+      : "声音规则：无人声，只有宠物叫声与环境声，字幕后期添加。";
+  return `内容方向：${def.name}（${def.desc}）。方向要求：${def.guide}${voice}`;
+};
+
+interface Idea { title: string; theme: string; hook: string; why: string; duration: string; difficulty: string; direction: string; basis: string }
+/** 全局核心人设（用户定）：萌宠拟人、自己就是主人、独立自主，尽量不出现主人身份。 */
+const PET_PERSONA = "核心人设（硬规则）：萌宠是拟人化的独立个体，自己就是主人、自己过自己的生活——自己起床、做饭、出门、上班、旅行、交朋友、做决定，像一个小小的人。它不是被饲养、等着被喂被逗的宠物。尽量不出现主人身份：不要主人出镜、不要主人视角叙事、不要等主人回家/主人喂食/主人逗它/被主人抱这类桥段，台词和字幕里也不要提主人。镜头是萌宠自拍、三脚架固定机位或第三人称跟拍，不是主人拿手机拍它。";
+const STEP_GUIDE = [
+  "每只萌宠一张三视图合图：自己上传，或从萌宠宇宙库选之前锁定的角色。多选就是多只，没有也可以跳过，后面 AI 生成。",
+  "两条路线选一条：自己写主题点「AI想象」出选题角度；没灵感就选方向让 AI 想，点一张灵感卡就定主题、直接下一步。",
+  "AI 自动写一段完整故事，讲清这个故事就行，看一遍可改；下一步先想象成片，镜头字幕细节分镜步再拆。",
+  "先想象成片再制作：AI 想象做好后的视频从头到尾的样子——画面流、节奏停顿、情绪曲线、镜头怎么走、声音字幕落点，写成想象稿可看可改；后面的资产锁定和分镜拆解都按它来。",
+  "依据剧本+成片想象稿分析角色/场景/道具建卡。每张资产卡可 AI 生成、自己上传、从宇宙库选复用；生成图不满意可在卡上写增强提示词，AI 融合后再生成。",
+  "按想象稿拆分镜：分镜以 5 秒、10 秒左右的长镜为主，可更长甚至一镜到底（一次最多生成 30 秒），不拆 3 秒碎镜；表情克制，大多数镜无表情自然状态，只在转折/笑点处写表情。资产已在上一步锁定，分镜场景沿用资产名。",
+  "复制每镜提示词到旁聊图生图（只引用素材文件、不复述参考图描述），助手选定后直接存到助手电脑目录，不用上传回来，进这步自动检测目录、有图自动折叠。",
+  "一键复制任务包到旁聊，助手把整组生成一条视频（单组最长 30 秒，能一口气生成就不切碎）：按 0–10秒、10–20秒这样的长镜时间段写，带成片想象稿、具体运镜和克制的表情表演（无表情段保持自然平静），成片传回来归档。",
+  "抖音发布文案 AI 写好，复制就能发；封面复制提示词到旁聊按锁定资产生成、回传选定；整包导出含资产、封面和每组视频。",
+];
+const GROUP_STATUS = ["待生成", "生成中", "已生成", "需返工"];
+const STYLE = "photorealistic vertical pet video still, selfie / tripod / third-person follow shot, natural light, candid and cute, no text, no watermark";
+const NEGATIVE = "text, watermark, logo, deformed paws, extra limbs";
+/** 一键生成全部的并发：实测 5 项并行（每项2张、共10张图同时生成）全部成功，
+ *  按最大值的 80% 定为同时生成 4 项（8 张），其余按顺序排队、空位出来自动进入下一轮。 */
+const BATCH_CONCURRENCY = 4;
+/** 分镜签名：分镜内容变了，资产步就重新自动分析角色/场景/道具。 */
+const shotsSig = (shots: Shot[]): string => {
+  const str = shots.map((x) => `${x.action}|${x.scene}`).join(";;");
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return `${shots.length}:${h.toString(36)}`;
+};
+
+/** 想象稿签名：改了想象稿，下游提示词/任务包签名对不上、标已过期。 */
+const visionSigOf = (vision: string): string => {
+  const str = vision.trim();
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return str ? `${str.length}:${h.toString(36)}` : "";
+};
+/** 资产分析依据签名：剧本+成片想象稿（资产锁定在分镜之前，不依赖分镜）。 */
+const assetBasisSig = (proj: { script: string; vision: string }): string =>
+  visionSigOf(`${proj.script.trim()}\n---\n${proj.vision.trim()}`);
+/** 无表情镜判断：神态写了「无表情」就是自然状态，不硬加表情。 */
+const isCalmShot = (shot: Shot): boolean => /无表情/.test(shot.expression);
+
+function mkShot(p: Partial<Shot>): Shot {
+  return { id: uid(), duration: 5, shotSize: "", camera: "", expression: "", action: "", scene: "", continuity: "", subtitle: "", sound: "", keyframeImageId: null, keyframeDone: false, candidates: [], ...p };
+}
+function mkAsset(p: Partial<Asset>): Asset {
+  return { id: uid(), kind: "角色", name: "", imageId: null, candidates: [], reusedFrom: null, reuseDismissed: [], enhancePrompt: "", enhanceLog: [], ...p };
+}
+function mkScene(p: Partial<Scene>): Scene {
+  return { id: uid(), title: "", action: "", dialogue: "", emotion: "", ...p };
+}
+
+/** 剧本就是一段完整故事。进入第三步为空时 AI 自动生成；已有内容（含旧版详细剧本）不自动覆盖。 */
+/** 成片想象（第4步独立成步）：先想象做好后的成片，再定资产、拆分镜。 */
+const VISION_BRIEF = "先想象这条视频做好后的成片样子，从头到尾看一遍，写成成片想象稿：画面流、节奏呼吸与停顿、情绪曲线、镜头怎么走、哪里无表情自然平静哪里是表情点/笑点/爆发、声音字幕落点、结尾停在哪一帧。总时长由内容定，30秒内一口气生成完";
+const SCRIPT_BRIEF = "基于已选萌宠参考图信息、主题与选定选题方向，写一段完整故事：一段话约150-300字，起因、经过、转折或笑点、结尾讲清楚，萌宠性格和情绪在故事里自然带出。不要场次、时间段、镜头、字幕、叫声这些细节，那些下一步分镜再拆。";
+
+/** 新项目：每步为空，不带任何默认内容或示例。 */
+function emptyProject(idea = "", direction = ""): Project {
+  return {
+    v: 3, step: 1, stepOrderV: 3, topicRoute: "manual", idea, direction: directionDef(direction) ? direction : "", topic: "", hook: "", script: "", vision: "", shotsVisionSig: "", scenes: [], assets: [], shots: [],
+    publish: { title: "", body: "", tags: "", pinned: "", coverText: "", aiLabel: true },
+    groupStatus: {}, groupVideos: {}, coverImageId: null, coverCandidates: [], qcDone: {}, qcByImage: {}, extractSig: "",
+    promptSigs: { keyframe: {}, video: {} },
+  };
+}
+
+/** 打开已有项目：保留用户自己的内容，只做结构迁移。 */
+function normalizeProject(raw: unknown): Project {
+  const base = emptyProject();
+  if (!raw || typeof raw !== "object") return base;
+  const o = raw as Record<string, unknown>;
+  const src = (o.factory && typeof o.factory === "object" ? o.factory : o) as Record<string, unknown>;
+  const oldStep = typeof src.step === "number" ? src.step : 1;
+  const stepMap: Record<number, number> = { 1: 1, 2: 2, 3: 2, 4: 3, 5: 5, 6: 6, 7: 7, 8: 8, 9: 7, 10: 9 };
+  const assets = (Array.isArray(src.assets) ? src.assets : []) as Array<Record<string, unknown>>;
+  const shots = (Array.isArray(src.shots) ? src.shots : []) as Array<Record<string, unknown>>;
+  const scenes = (Array.isArray(src.scenes) ? src.scenes : []) as Array<Record<string, unknown>>;
+  const publish = (src.publish ?? {}) as Record<string, unknown>;
+  const rawStep = src.v === 3 ? Math.min(9, Math.max(1, oldStep)) : (stepMap[oldStep] ?? 1);
+  // 步号映射到9步新顺序（成片想象独立成第4步）：2版8步（资产4/分镜5）
+  // 第4步起整体+1；更旧版（分镜4/资产5，无 stepOrderV）分镜→6、资产→5，
+  // 其余+1。数据原样保留，保存后带 stepOrderV=3 不再重复映射。
+  const mapStep = (n: number): number => {
+    if (src.v !== 3 || src.stepOrderV === 3) return n;
+    if (src.stepOrderV === 2) return n >= 4 ? Math.min(9, n + 1) : n;
+    return n === 4 ? 6 : n === 5 ? 5 : n >= 6 ? Math.min(9, n + 1) : n;
+  };
+  return {
+    ...base,
+    stepOrderV: 3,
+    step: mapStep(rawStep),
+    // 旧项目没有路线字段：已带方向+主题的是灵感卡定下的，回到灵感路线
+    // 显示已定主题（不再冒出 AI想象要二次生成）；其余默认自己想主题。
+    topicRoute: src.topicRoute === "inspire" || src.topicRoute === "manual"
+      ? src.topicRoute
+      : directionDef(String(src.direction ?? "")) && String(src.idea ?? "").trim() ? "inspire" : "manual",
+    idea: String(src.idea ?? src.topic ?? ""),
+    direction: directionDef(String(src.direction ?? "")) ? String(src.direction) : "",
+    topic: String(src.topic ?? ""),
+    hook: String(src.hook ?? ""),
+    script: String(src.script ?? ""),
+    vision: String(src.vision ?? ""),
+    shotsVisionSig: String(src.shotsVisionSig ?? ""),
+    scenes: scenes.map((s) => mkScene({ id: String(s.id ?? uid()), title: String(s.title ?? ""), action: String(s.action ?? ""), dialogue: String(s.dialogue ?? ""), emotion: String(s.emotion ?? "") })),
+    assets: assets
+      .filter((a) => a.kind === "角色" || a.kind === "场景" || a.kind === "道具")
+      .map((a, i) => {
+        // 旧版正/侧/背三槽位迁移：原正面图（没有则依次取已锁定图/侧面/背面）成为该萌宠的三视图参考图，不丢图。
+        const slots = (a.slots ?? {}) as Record<string, unknown>;
+        const imageId = typeof slots.front === "number" ? slots.front
+          : typeof a.imageId === "number" ? a.imageId
+          : typeof slots.side === "number" ? slots.side
+          : typeof slots.back === "number" ? slots.back : null;
+        const rf = (a.reusedFrom ?? null) as Record<string, unknown> | null;
+        const reusedFrom: ReuseSource | null = rf && typeof rf.projectId === "number"
+          && typeof rf.sourcePath === "string" && rf.sourcePath
+          ? {
+              projectId: rf.projectId,
+              projectTitle: String(rf.projectTitle ?? ""),
+              code: String(rf.code ?? ""),
+              name: String(rf.name ?? ""),
+              kind: (rf.kind === "场景" || rf.kind === "道具" ? rf.kind : "角色") as Asset["kind"],
+              sourcePath: rf.sourcePath,
+              sourceImageId: typeof rf.sourceImageId === "number" ? rf.sourceImageId : 0,
+            }
+          : null;
+        return mkAsset({
+          id: String(a.id ?? uid()),
+          code: typeof a.code === "string" && a.code ? a.code : `A${String(i + 1).padStart(2, "0")}`,
+          kind: a.kind as Asset["kind"],
+          name: String(a.name ?? ""),
+          imageId,
+          candidates: Array.isArray(a.candidates) ? (a.candidates as number[]) : [],
+          reusedFrom,
+          reuseDismissed: Array.isArray(a.reuseDismissed)
+            ? (a.reuseDismissed as unknown[]).filter((x): x is string => typeof x === "string")
+            : [],
+          enhancePrompt: String(a.enhancePrompt ?? ""),
+          enhanceLog: Array.isArray(a.enhanceLog)
+            ? (a.enhanceLog as Array<Record<string, unknown>>)
+                .filter((x) => x && typeof x.text === "string")
+                .map((x) => ({
+                  text: String(x.text), enhanced: String(x.enhanced ?? ""),
+                  at: typeof x.at === "number" ? x.at : 0,
+                  imageIds: Array.isArray(x.imageIds) ? (x.imageIds as number[]) : [],
+                }))
+            : [],
+        });
+      }),
+    shots: shots.map((s, i) => mkShot({
+      id: String(s.id ?? uid()),
+      code: typeof s.code === "string" && s.code ? s.code : `K${String(i + 1).padStart(2, "0")}`,
+      duration: typeof s.duration === "number" ? s.duration : 5,
+      shotSize: String(s.shotSize ?? ""), camera: String(s.camera ?? ""), expression: String(s.expression ?? ""), action: String(s.action ?? ""), scene: String(s.scene ?? ""),
+      continuity: String(s.continuity ?? ""), subtitle: String(s.subtitle ?? ""),
+      sound: String(s.sound ?? s.meow ?? ""),
+      keyframeImageId: typeof s.keyframeImageId === "number" ? s.keyframeImageId : null,
+      // 旧版已上传回填锁定的分镜图在检测前临时视为已保存。
+      keyframeDone: s.keyframeDone === true || typeof s.keyframeImageId === "number",
+      candidates: Array.isArray(s.candidates) ? (s.candidates as number[]) : [],
+    })),
+    publish: {
+      title: String(publish.title ?? ""), body: String(publish.body ?? ""), tags: String(publish.tags ?? ""),
+      pinned: String(publish.pinned ?? ""), coverText: String(publish.coverText ?? ""),
+      aiLabel: publish.aiLabel !== false,
+    },
+    groupStatus: (src.groupStatus ?? {}) as Record<string, string>,
+    groupVideos: (src.groupVideos ?? {}) as Record<string, number>,
+    coverImageId: typeof src.coverImageId === "number" ? src.coverImageId : null,
+    coverCandidates: Array.isArray(src.coverCandidates) ? (src.coverCandidates as number[]) : [],
+    qcDone: (src.qcDone ?? {}) as Record<string, boolean>,
+    qcByImage: (src.qcByImage ?? {}) as Record<string, QcResult>,
+    extractSig: String(src.extractSig ?? ""),
+    promptSigs: (() => {
+      const ps = (src.promptSigs ?? {}) as Record<string, unknown>;
+      const rec = (v: unknown): Record<string, string> =>
+        v && typeof v === "object"
+          ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === "string")) as Record<string, string>
+          : {};
+      return { keyframe: rec(ps.keyframe), video: rec(ps.video) };
+    })(),
+  };
+}
+
+/** 按累计时长分组，单组最长30秒（Muse 一次最多生成30秒）：
+ *  能一口气生成就不切碎——总时长≤30秒只有1组，超过才在镜界处分下一组。 */
+function groupShots(shots: Shot[]): Array<{ group: number; shots: Shot[]; seconds: number }> {
+  const groups: Array<{ group: number; shots: Shot[]; seconds: number }> = [];
+  for (const shot of shots) {
+    const cur = groups[groups.length - 1];
+    if (!cur || cur.seconds + shot.duration > 30) {
+      groups.push({ group: groups.length + 1, shots: [shot], seconds: shot.duration });
+    } else {
+      cur.shots.push(shot);
+      cur.seconds += shot.duration;
+    }
+  }
+  return groups;
+}
+
+
+/** 资产生图的故事上下文：剧本全文 + 成片想象稿（资产锁定在分镜
+ *  拆解之前，不依赖分镜）。资产卡没有锁定特征描述，生图靠这份上下文
+ *  判断这项资产在剧情里到底是什么——形态、真实尺度、材质、用法
+ *  （剧情要真校车就不能生成汽车小模型）。 */
+function assetStoryContext(proj: Project, asset: Asset): string {
+  const name = asset.name.trim();
+  const lines = [
+    `要生成的资产：[${asset.kind}] ${name || "未命名"}`,
+    proj.topic && `选题：${proj.topic}`,
+    proj.script.trim() && `剧本（一段完整故事）：${proj.script.trim()}`,
+    proj.vision.trim() && `成片想象稿（成片画面流与氛围）：${proj.vision.trim()}`,
+    proj.assets.length > 0 && `本集全部资产：${proj.assets.map((a) => `[${a.kind}]${a.name || "未命名"}`).join("、")}`,
+  ].filter(Boolean);
+  return lines.join("\n").slice(0, 9000);
+}
+
+/* ---- 素材落盘约定（全空间一致，服务端同款） ----
+   ~/workspace/your_files/pet-factory/p<项目ID>/
+     assets/characters/A01-character-threeview.png（每只萌宠一张三视图合图）
+     assets/scenes/A02-scene-<slug>.png、assets/props/A03-prop-<slug>.png
+     keyframes/K01-shot01.png、cover/cover.png、videos/group01.mp4
+     manifest.json + 素材清单.txt */
+const projectDir = (projectId: number | null) =>
+  `~/workspace/your_files/pet-factory/p${projectId ?? 0}/`;
+const slugAscii = (name: string) =>
+  name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+// 文件名统一 .png；保存/导出时客户端把像素转成 PNG，路径全程一致。
+const extOfImg = (_img: Img) => "png";
+const assetCode = (a: Asset, i: number) => a.code ?? `A${String(i + 1).padStart(2, "0")}`;
+const shotCode = (s: Shot, i: number) => s.code ?? `K${String(i + 1).padStart(2, "0")}`;
+/** 旧手动标记（检测返回前的临时显示）；正式状态以 keyframes/ 目录自动检测为准，见 shotDoneAt。 */
+const shotKeyframeDone = (s: Shot) => Boolean(s.keyframeDone || s.keyframeImageId);
+
+/** 资产锁定图在项目目录里的相对路径（与服务端 buildMaterials 同款）。 */
+const assetRelativePath = (kind: Asset["kind"], code: string, name: string): string =>
+  kind === "角色"
+    ? `assets/characters/${code}-character-threeview.png`
+    : `assets/${kind === "场景" ? "scenes" : "props"}/${code}-${kind === "场景" ? "scene" : "prop"}-${slugAscii(name) || (kind === "场景" ? "scene" : "prop")}.png`;
+
+/* ---- 萌宠宇宙：跨项目已锁定资产复用 ----
+   资产锁定优先检查之前项目的锁定资产：同一角色/场景/道具复用旧图，
+   长期创作形成一个宇宙、同一事物一直一致。只提示、用户确认才复制，
+   绝不自动套用。宇宙库只收锁定图，未锁定候选不算。 */
+interface UniverseAsset {
+  key: string;
+  projectId: number;
+  projectTitle: string;
+  code: string;
+  kind: Asset["kind"];
+  name: string;
+  imageId: number;
+  img: Img;
+  sourcePath: string;
+  /** 本项目内已锁定资产作匹配源时，带它原本的复用来源（没有则 null）。 */
+  reusedFrom?: ReuseSource | null;
+}
+
+interface ReuseMatch {
+  uni: UniverseAsset;
+  score: number;
+  reason: string;
+}
+
+const normAssetName = (t: string) =>
+  t.replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s·・、,，:：/／\-_—~～「」『』""'']/g, "").toLowerCase();
+
+/** 常见同一事物的不同叫法（通用，不带任何特定宠物设定）。 */
+const SYNONYM_GROUPS: string[][] = [
+  ["客厅", "起居室"],
+  ["卧室", "睡房", "主卧"],
+  ["阳台", "露台"],
+  ["院子", "庭院", "花园", "小院"],
+  ["厨房", "灶房"],
+  ["浴室", "卫生间", "洗手间"],
+  ["游泳池", "泳池", "浅水区", "浅水池"],
+  ["沙发", "沙发椅"],
+  ["小黄鸭", "橡皮鸭", "黄色小鸭", "小鸭子"],
+  ["校车", "巴士", "大巴"],
+  ["猫窝", "小窝", "窝垫"],
+  ["食盆", "饭盆", "猫碗", "食碗"],
+  ["水盆", "水碗", "饮水器"],
+  ["猫爬架", "爬架"],
+  ["逗猫棒", "逗猫杆"],
+  ["地毯", "毯子"],
+  ["窗台", "飘窗"],
+  ["楼梯", "台阶"],
+  ["草地", "草坪"],
+  ["海滩", "沙滩"],
+];
+
+/** 本地匹配：同类型才比，同名/名称互含/近义叫法优先。AI 语义匹配再补充。 */
+function localReuseScore(asset: Asset, uni: UniverseAsset): { score: number; reason: string } | null {
+  if (asset.kind !== uni.kind) return null;
+  const a = normAssetName(asset.name);
+  const b = normAssetName(uni.name);
+  if (!a || !b) return null;
+  if (a === b) return { score: 100, reason: asset.kind === "角色" ? "同名角色，同一只萌宠" : "同名，同一事物" };
+  if (a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a))) {
+    return { score: 88, reason: "名称相近，很可能是同一事物" };
+  }
+  for (const group of SYNONYM_GROUPS) {
+    const hitA = group.some((w) => a.includes(w));
+    const hitB = group.some((w) => b.includes(w));
+    if (hitA && hitB) return { score: 80, reason: "叫法不同，可能是同一事物" };
+  }
+  // 共享的连续片段（如「游泳馆浅水区」与「游泳馆浅水池边」共享「游泳馆浅水」）。
+  let shared = 0;
+  for (let len = Math.min(a.length, b.length); len >= 3; len--) {
+    let found = false;
+    for (let i = 0; i + len <= a.length && !found; i++) {
+      if (b.includes(a.slice(i, i + len))) found = true;
+    }
+    if (found) { shared = len; break; }
+  }
+  if (shared >= 4) return { score: 78, reason: "名称大半相同，可能是同一事物" };
+  if (shared === 3) return { score: 65, reason: "名称部分相同，看看是不是同一事物" };
+  return null;
+}
+
+interface MaterialEntry {
+  code: string; name: string; kind: string; note: string;
+  img: Img; relativePath: string; fullPath: string;
+  reusedFrom?: ReuseSource | null;
+}
+
+/* ---------------- file helpers ---------------- */
+
+async function fileToJpeg(file: File, maxEdge = 1600): Promise<{ dataBase64: string; width: number; height: number }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("图片读取失败"));
+      i.src = url;
+    });
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) throw new Error("图片处理失败");
+    ctx2d.fillStyle = "#ffffff";
+    ctx2d.fillRect(0, 0, w, h);
+    ctx2d.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+    if (!blob) throw new Error("图片压缩失败");
+    return { dataBase64: await blobToBase64(blob), width: w, height: h };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 把图片 blob 转成 PNG 字节（落盘/导出统一 .png）。 */
+async function blobToPngBytes(blob: Blob): Promise<Uint8Array> {
+  if (blob.type.includes("png")) return new Uint8Array(await blob.arrayBuffer());
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("图片读取失败"));
+      i.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) throw new Error("图片处理失败");
+    ctx2d.drawImage(img, 0, 0);
+    const png = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
+    if (!png) throw new Error("PNG 转换失败");
+    return new Uint8Array(await png.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function urlToJpegBase64(url: string, maxEdge = 1280): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("读取已存图片失败");
+  const blob = await res.blob();
+  const file = new File([blob], "image.jpg", { type: blob.type || "image/jpeg" });
+  return (await fileToJpeg(file, maxEdge)).dataBase64;
+}
+
+async function saveImageToPhone(img: Img): Promise<string> {
+  const res = await fetch(img.url);
+  if (!res.ok) throw new Error("图片读取失败");
+  const blob = await res.blob();
+  const ext = blob.type.includes("png") ? "png" : blob.type.includes("video") ? "mp4" : "jpg";
+  const file = new File([blob], img.filename.replace(/\.[^.]+$/, "") + "." + ext, { type: blob.type || "image/jpeg" });
+  const nav = navigator as Navigator & { canShare?: (data: { files: File[] }) => boolean };
+  if (nav.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file] });
+    return "已打开系统分享，可存入相册";
+  }
+  window.open(img.url, "_blank");
+  return "已打开原图，长按图片即可保存";
+}
+
+async function shareOrDownload(blob: Blob, filename: string): Promise<string> {
+  const file = new File([blob], filename, { type: blob.type || "application/octet-stream" });
+  const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
+  if (nav.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file] });
+    return "已打开系统分享，可保存文件";
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return "文件已开始下载";
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function buildZip(files: Array<{ name: string; bytes: Uint8Array }>): Blob {
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const crc = crc32(f.bytes);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true);
+    local.setUint16(8, 0, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, f.bytes.length, true);
+    local.setUint32(22, f.bytes.length, true);
+    local.setUint16(26, nameBytes.length, true);
+    chunks.push(new Uint8Array(local.buffer), nameBytes, f.bytes);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, f.bytes.length, true);
+    cen.setUint32(24, f.bytes.length, true);
+    cen.setUint16(28, nameBytes.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameBytes);
+    offset += 30 + nameBytes.length + f.bytes.length;
+  }
+  const centralSize = central.reduce((s, c) => s + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)] as BlobPart[], { type: "application/zip" });
+}
+
+/** 整包导出专用：文件以 Blob 分片组装（视频不整段读进内存转字节），
+ *  CRC 按 4MB 分片计算并让出主线程，几十 MB 的成片也不会把页面卡死。 */
+async function crc32Blob(blob: Blob, onChunk?: () => void): Promise<number> {
+  let crc = 0xffffffff;
+  const CHUNK = 4 * 1024 * 1024;
+  for (let off = 0; off < blob.size; off += CHUNK) {
+    const bytes = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer());
+    for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8);
+    onChunk?.();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+async function buildZipStreaming(
+  files: Array<{ name: string; blob: Blob }>,
+  onFile?: (name: string, index: number, total: number) => void,
+): Promise<Blob> {
+  const enc = new TextEncoder();
+  const parts: BlobPart[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]!;
+    onFile?.(f.name, i, files.length);
+    const nameBytes = enc.encode(f.name);
+    const crc = await crc32Blob(f.blob);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, f.blob.size, true);
+    local.setUint32(22, f.blob.size, true);
+    local.setUint16(26, nameBytes.length, true);
+    parts.push(new Uint8Array(local.buffer), nameBytes, f.blob);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, f.blob.size, true);
+    cen.setUint32(24, f.blob.size, true);
+    cen.setUint16(28, nameBytes.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameBytes);
+    offset += 30 + nameBytes.length + f.blob.size;
+  }
+  const centralSize = central.reduce((sum, c) => sum + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+
+const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」空间，一步一步向导，通用版，任何人打开就能用。完整规格：
+
+- 只做一件事：抖音 9:16 萌宠短视频。没有模板选择、没有模式切换、不用填平台/画幅/风格，打开就是选参考图+说主题，AI 先出草案，用户只做选择确认。
+- 新建项目所有步骤内容为空，不带任何默认内容、示例角色、示例场景或预填文本，不预设任何特定宠物；第一步只上传三视图，不做识图、不显示锁定描述，形象以三视图为准。
+- 参考图优先、提示词不复述（重要）：只要生成时带了参考图（分镜图/视频任务包引用素材文件、质检带参考图），提示词里只写参考图路径/名称和「严格照参考图」，绝不把毛色、眼色、配饰、场景布局、道具外观这些锁定描述再抄一遍——参考图本身就是标准，复述是冗余还会和图打架。资产卡不设「锁定特征」描述框（第一步和资产步都不显示）：生成资产图本身时不靠一段孤立的文字定义，而是把剧本内容和成片想象稿作为故事上下文一起带给生图 AI，让它结合剧情判断这项资产到底是什么（见第5步）。空间内原生生图带不了参考像素时，生成当下才临时把参考图识图成描述带入，且只写一份、不重复。
+- 手机优先步骤向导：顶部进度（第几步/共9步），底部「上一步/下一步」，可跳回已完成步骤修改，自动保存、刷新恢复。视觉：暖象牙纸面 #f5f1ea、陶土橙 #c15f3c、衬线中文标题、发丝线、小圆角；无渐变无玻璃拟态。
+- 入口顺序（重要）：首页只有「新建项目」入口+我的项目列表+图片库/设置，首页不放主题输入框、不放灵感生成、不放开始制作。点新建项目直接进第1步先选萌宠三视图（上传或从宇宙库选，可跳过），第2步说主题时才出现两条路线（我自己想主题/没灵感AI帮我想，见第2步）；项目标题在主题确定后随主题更新（用户自己改过标题则不覆盖）。
+- 项目按条存档：新建/继续/删除，服务端持久化。删除要二次确认（先说明删除范围、再确认一次才执行）：确认后项目数据、空间内该项目独占的图片/视频素材与素材准备数据一并删除（被其他项目共用的图保留），助手电脑上的素材目录 ~/workspace/your_files/pet-factory/p<项目ID>/ 由助手任务递归删除全部文件（空间服务端删不到真实磁盘；先启动助手任务、启动失败就什么都不删可重试），助手删完校验目录不存在后回写确认，界面轮询到回写才提示目录已删，未确认只说还没确认。
+
+九步流程：选萌宠→说主题→剧本→成片想象→资产锁定→分镜拆解→分镜图→生成视频→发布包。
+1. 选萌宠三视图参考图：每只萌宠只上传一张三视图合图（正面/侧面/背面在同一张图里），不分正/侧/背三个槽位；可多选上传，多张=多只萌宠、每只一张三视图、各自建卡命名；没图可跳过，资产步 AI 生成三视图合图。卡片只留名字、三视图和更换/删除，不做识图、不显示锁定特征文本。「再添加一只萌宠（三视图合图）」旁并列按钮「从宇宙库选萌宠（N只）」：点开面板只列其他项目已锁定的角色三视图资产（缩略图、名字、来源项目/原编号），可勾选多只，确认后每只建一张萌宠卡，名字带入、三视图合图真复制进来、记录来源（源项目/原编号/原路径 reusedFrom）；已在本项目选过的标「已添加」不可重复选；空库在面板里明说还没有可复用的萌宠。后续资产锁定步要识别这只萌宠：它本身就是本项目的角色资产卡、已带锁定三视图，AI 分析建卡只补缺、不为它另建一张要重新生成的角色卡（同名/名称互含视为已有；提取到的角色数不超过已选萌宠数时不再新增角色卡），万一另有同名未锁定角色卡，自动匹配要命中这张已选三视图提示直接复用同一张，不要让用户重新生成。
+2. 说主题/选题（两条路线，重要）：第2步顶部二选一分段切换，两条路线互不串扰、切路线绝不触发生成，已定主题在两边一致显示（路线存入项目，刷新/重开恢复）。路线A「我自己想主题」：一句话主题输入框+「AI想象」按钮，点一下才按输入主题生成选题角度卡（多个选题方向+开头钩子，选一张定选题/钩子，也可以不选直接下一步剧本）；打字过程绝不自动生成；这条路线不显示方向格和灵感卡。路线B「没灵感，AI帮我想」：方向格（13方向+随机）点方向只是选中高亮、不生成也不改已定主题，再点「AI帮我想」才按选中方向生成灵感卡（没选方向点按钮只提示先选方向，绝不默认随机抢跑）。生成必须先联网搜索再想：唱歌对口型搜抖音热歌榜/热门BGM，3张卡各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议）；开口说话吐槽/节日热点搜时事热点热梗，吐槽对象任意（时事热点、事物现象、生活一切，不限定主人）；其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点。基于搜索结果生成恰好3张灵感卡（随机文案「13个方向混搭出3个」），每张卡标注依据的热点/歌曲及出处，界面显示已搜的查询与来源链接；搜索失败要明说用了通用爆款形态兜底，绝不编造榜单名次/播放量（搜索原文没写的数字不许写）；点一张灵感卡即定主题——主题、方向、选题、钩子一次定好，卡高亮已选并显示「已定主题」，直接点下一步剧本，绝不再出现「AI想象」或任何二次生成；想换就点「换一批」（不重复上一批，把已出标题传给AI避开）或改选其他卡，换一批后已定主题保留显示直到改选。灵感功能只放在这一步，首页没有。方向库13种——治愈日常Vlog（起床吃饭晒太阳慢日常）、第一次挑战（第一次游泳洗澡坐车、紧张到成功）、剧情短剧（宫斗/职场逆袭/家庭情感、可连载，系列播放量最高）、唱歌对口型（按抖音热歌榜选歌对口型唱）、卡点跳舞（跟BGM节拍扭动）、开口说话吐槽（奶声奶气开口吐槽一切：时事热点、事物、生活，不限定主人）、做饭做家务（拟人下厨打扫、翻车笑点）、旅行打卡（自拍视角逛景点探店）、打工日常（送外卖当店员上班摸鱼）、双宠互动（两只斗嘴抢食闺蜜日常）、变装秀（换装走秀角色扮演）、知识小课堂（英语启蒙/生活小知识）、节日热点（节气节日网络热梗），每个方向一句说明适合什么。灵感卡含标题、一句话主题、开头钩子、为什么容易火、建议时长、制作难度、依据的热点/歌曲，带差异化钩子、不套同质化模板（猫挤地铁/猫做饭/猫打工这类模板化内容已难拿流量）。方向只在点灵感卡时存入项目（随机混搭用卡上标的方向），供剧本分镜用，本步不放方向下拉框。声音规则随方向适配：唱歌对口型/开口说话吐槽方向，剧本要写台词/歌词，分镜subtitle写台词/歌词句、sound写「后期配音+对口型：台词/歌词」、动作写嘴巴开合对口型，视频任务包注明后期配音不用宠物叫声代替；其他方向维持无人声只有宠物叫声与环境声、字幕后期加。全局核心人设（重要）：萌宠拟人、自己就是主人、独立自主生活（自己起床做饭出门上班旅行交朋友做决定，像一个小小的人），不是被饲养等喂被逗的宠物；尽量不出现主人身份——无主人出镜、无主人视角叙事、无等主人回家/主人喂食/主人逗它桥段，台词字幕不提主人；镜头用萌宠自拍/三脚架固定机位/第三人称跟拍，不写主人手机跟拍。灵感、选题、剧本、分镜、发布包、视频任务包提示词全部按此人设，已有项目内容不回改。灵感的萌宠称呼只认本项目（重要，通用版、别的Muse/别人也要用）：灵感在第2步生成，此时用户已在第1步选过萌宠——本项目已选定并命名的萌宠（上传三视图命名，或从宇宙库选带入名字），灵感标题/主题/钩子就用它的名字；第1步跳过/没选/没命名，就只用小猫/小狗/萌宠泛称、不现编昵称。绝不把萌宠宇宙库里其他萌宠、之前项目已有萌宠的名字自动带进灵感。选题/剧本/分镜/发布包同理只用本项目已选萌宠名或用户主题里自己写的名字；资产提取只给场景/道具沿用旧名做复用匹配，角色名只照本项目已选萌宠/剧本称呼。
+3. 剧本：就是一段话，讲清楚这个故事就行，不要详细。进入这一步剧本为空时 AI 自动生成一段完整故事（约150-300字一段话：起因、经过、转折/笑点、结尾讲清楚，萌宠性格和情绪在故事里自然带出；选题卡只选方向、一句话梗概不写入剧本字段）；不要场次、时间段、镜头、字幕、叫声等详细字段，那些是后面分镜步的事。界面就是这段故事文本，可编辑；剧本框高度随内容自适应、全文直接可见，不要固定高度让用户在框内滚动查看（重新生成的新故事预览同样全文展开）。已有剧本不自动覆盖，「重新生成」先预览确认才应用。剧本步不要再放「按剧本拆分镜」之类按钮（和底部「下一步」重复、多余）：点下一步进入成片想象（第4步先想象成片），资产锁定在第5步、分镜拆解在第6步。
+4. 成片想象（单独一步，紧跟剧本之后、资产锁定之前）：先想象后制作——进入这一步想象稿为空时 AI 自动想象做好后的成片从头到尾的样子，写成成片想象稿（画面流、节奏呼吸与停顿、情绪曲线、镜头怎么走、哪里无表情自然平静哪里是表情点/笑点/爆发、声音字幕落点、结尾停在哪一帧，约300-500字按大时间段复述，总时长由内容定、30秒内一口气生成完）；想象稿可编辑，「重新想象」先预览确认才应用、不覆盖已改内容。资产提取与分镜拆解都依据剧本+这份想象稿，改想象稿后资产按新稿再分析、已拆分镜与已复制的下游提示词/任务包标过期。想象稿只放在这一步，资产步和分镜步不再放想象稿区块。
+5. 资产锁定（定素材，绝不融合；紧跟成片想象之后、分镜拆解之前）：依据剧本+成片想象稿自动分析全部角色/场景/道具建卡（只补缺的、剧本/想象稿变了自动再分析，不依赖分镜；提取资产时只把之前项目已锁定场景/道具的名字带进上下文做命名对齐，同一场景/道具沿用同名不要换叫法，角色名不从宇宙库带、只照本项目已选萌宠/剧本称呼）；资产名要把剧情里的真实形态写清楚，如萌宠要坐的校车叫「黄色校车（真车）」不要只叫「汽车」，明确是玩具/模型才叫玩具模型）。资产卡留编号、类型、名称、图、保存路径/已存状态、生成/上传/从宇宙库选三按钮和「增强提示词」输入（见下），不设「锁定特征」描述框，也不显示说明段落（生成规则只写进服务端生图提示词，不在界面展示）。增强提示词（重要）：用户对 AI 生成图不满意时在卡上输入文本附加信息（想要的样子/改哪里，如场景换黄昏暖光、道具换红色木头），点「按增强词生成2张」，AI 先把用户文本增强融合成英文生图片段（展开成具体颜色/材质/光线/构图细节、与剧本想象稿一致）再拼进生图提示词生成2张候选；增强词优先执行、候选要明显按增强词变化，但绝不破坏干净分离（场景增强后仍无猫/无任何动物人物、角色仍同一只三视图合图且已有参考图不改身份、道具仍单个干净背景）；每次增强生成记录用了什么增强词（原文+融合片段+时间+候选图）保留在卡上可看；三按钮与候选折叠规则不变，增强生成自动展开候选区。生图必须带故事上下文（重要）：每次生成（单项、一键全部、重新生成、增强生成都一样）把剧本全文和成片想象稿一起拼进生图提示词，并写明上下文只用来判断这项资产的真实形态、尺度、材质和用法，不是用来画剧情场面的，干净分离规则不变。形态尺度必须合剧情：剧情里萌宠要坐/等/上的校车是真车、绝不能生成汽车小模型/玩具/微缩模型，除非剧本明确写了玩具/模型才生成玩具模型；食物、建筑、家具、工具同理，真东西按真实尺度。提供「一键生成全部」：同时生成4项（每项2张、共8张；实测5项/10张并行可全成，取最大值的80%），其余按顺序排队、空位出来自动进入下一轮，可停止；已锁定/已有候选的跳过。每项也可单独上传或 AI 生成2张选1、可重新生成，不做自动对比质检；资产一旦锁定，候选区（候选大图+选定按钮）默认折叠成一行「已锁定 · 候选N张」+展开按钮，重新打开页面已锁定的卡也默认折叠，锁定图本身和生成/上传/从宇宙库选三按钮保留可见；点展开才显示候选大图可换选、点收起折回，点重新生成/上传/从宇宙库选自动展开对应区，选定/上传/复用锁定后自动折回，未锁定的卡候选区正常展开；角色项 AI 生成的是三视图合图（同一只萌宠正/侧/背在一张图里）。资产图必须干净分离并写死提示词与负向词：角色图只有角色（干净背景）、场景图只有空场景（严禁出现猫/任何动物/人物）、道具图只有道具（干净背景、无角色无场景杂物）。融合只发生在分镜图步。优先复用旧资产（重要，萌宠宇宙）：建卡后、生成新图之前，先扫描其他所有项目已锁定的资产（角色/场景/道具，只算锁定图，未锁定候选不算），按类型+名称+故事上下文与本项目需要的资产匹配（同名/名称互含/近义叫法本地匹配立刻提示，再用 AI 语义匹配补充同一事物不同叫法，保守判断、类型不同绝不匹配）。有可复用候选时在资产卡上明确提示「发现可复用资产」，显示缩略图、来源项目名与 p 编号、原资产编号与名字、原目录完整路径 ~/workspace/your_files/pet-factory/p<源项目ID>/assets/...，强匹配标「推荐复用」；每项由用户选「复用这个 / 不用，生成新的 / 自己上传 / 从宇宙库选」，绝不自动套用，必须用户确认；点一键生成全部或单项生成时若还有可复用项，先提醒用户选择。确认复用后把图片真复制一份进本项目资产卡并锁定（空间里新建图片记录、原图字节复制不重压缩），分配本项目编号，记录来源（源项目、原编号、原名字、原路径 reusedFrom/copyFrom）进 manifest 与素材清单；保存到助手电脑时按源路径→本项目目标路径 ~/workspace/your_files/pet-factory/p<本项目ID>/assets/对应类型/ 复制成独立副本（源文件在就直接复制并核对大小，源文件不在就用空间里已复制的图片数据写入），是复制不是引用/软链接，源项目以后删除不影响本项目；用户换成自己生成/上传的图时清掉来源记录。手动选图入口放在每张资产卡的按钮行（重要，位置不要放错）：「AI生成2张」「自己上传」旁边并列第三个按钮「从宇宙库选（同类型件数）」，三种来源并列，资产步顶部不要放宇宙库大按钮。点开是资产库面板：其他所有项目已锁定的资产（本项目自己的不在库里），默认只显示与本卡同类型的资产，可切换全部/按角色/场景/道具筛选+搜索，网格缩略图标名字、来源项目、原编号；选一件并确认后图片真复制填入本卡锁定、记录来源、算待存，本卡已有锁定图时先确认替换，选了不同类型的图则本卡类型随图改；已在本项目锁定的同源资产标「已在本项目」不可重复选；空库时在面板里明说还没有可复用资产（其他项目还没锁定资产、本项目锁定的下一集才进库）。自动匹配也是从这个库里匹配并在卡上提示推荐复用，与手动选并存，AI 没匹配上的用户靠卡上「从宇宙库选」手动选图复用。每项资产分配稳定编号（A01、A02…），界面显示编号与将保存的完整路径；保存与导出放在这一步页面最后：资产一锁定就后台自动存入助手电脑目录（进入资产步起有待存停3秒自动交、原图直存快速通道，见下方素材落盘约定），不用等全部锁定，页面最后的按钮只补剩余待存，也可导出资产包 zip（按目录结构+manifest.json+素材清单.txt）。保存按钮括号里是待存张数、不是锁定总数：逐张记录已确认存入助手电脑的锁定资产（以助手回写的 savedPaths 为准，保存时快照每张的编号/路径/imageId/blobKey），待存=当前锁定资产中未确认保存、或保存后又换图/重新锁定/新复用复制进来的张数；待存大于0按钮可点、文案「立即保存待存资产（待存N张）」、只交待存的那几张已存的不重复交，部分成功也逐张记账待存数字实时递减；待存为0且有锁定资产按钮变灰禁用、文案「已全部存入助手电脑」；资产卡上标小状态「已存入助手电脑/待存/后台保存中」，保存区逐张进度+总进度条；旧数据只有整批 done 记录时按当时锁定图快照迁移为已存，之后换图才变待存。
+6. 分镜拆解（资产锁定之后）：不要一上来就拆镜头。成片想象稿已在第4步成片想象生成，这一步不放想象稿编辑区（要改回第4步改，改完分镜标过期需重拆）；分镜从想象稿拆，场景名沿用第5步已锁定资产的名字（每镜对应想象稿一段、时长切镜点表情点运镜都照想象稿），分镜图提示词和视频任务包都带想象稿、以想象稿+分镜为据，改想象稿或分镜下游标过期。分镜时长按剧本内容定（重要）：Muse 一口气最多生成30秒，分镜优先5秒、10秒左右一个，可更长（12/15/20秒）甚至一镜到底（单镜最长30秒），禁止默认拆成一堆2-3秒碎镜、每镜至少5秒；一个分镜可含一串连续动作与表情变化（action 按先后写清），切镜只在换场景/换景别看细节/时间跳跃/笑点切近景时；总时长由内容定，30秒视频通常3-5镜甚至1镜，视频分组单组最长30秒、能一口气生成就不切碎。表情克制真实（重要）：不是每镜都要表情，宠物大多数时候无表情自然平静；神态字段每镜必填但大多数镜写「无表情，自然状态：眼神放松/专注、呼吸平稳、偶尔自然眨眼，不刻意做表情」，只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3、4-5全片至多一两处+2-3项具体面部动作眼睑瞳孔眼神嘴巴胡须歪头耳位+1-2项身体语言+变化触发点），禁止只写满脸抗拒/一脸警惕抽象词，也禁止夸张拟人化（不要瞪眼张大嘴、咧嘴大笑），按宠物真实尺度。情绪词库映射写进生成提示词（警惕=瞳孔放大视线锁定身体微压胡须前探；开心=微微眯眼歪头尾巴竖起轻晃；委屈=眼睑下垂低头；得意=下巴抬高半眯眼；好奇=瞳孔放大头左右歪；害怕=瞳孔放大身体后缩尾巴夹紧；撒娇=眯眼慢眨眼歪头蹭；生气=眯眼盯住胡须后贴尾巴甩动；抗拒=斜瞥嘴闭紧头扭开；惊讶=睁大眼身体僵住一瞬），按物种适配、帽子盖耳用眼嘴胡须补。景别：无表情/低强度长镜以看清动作空间为主中景中近景即可，只有强度4-5转折镜才近景面部特写脸占画面一半以上。旧项目提供「AI一键补神态」（先判断每镜需不需要表情、大多数改无表情，不改剧情），神态可手动改。运镜单独成字段认真设计（方法论参考开源运镜项目 cinematic-skills/OpenMontage camera-movements/fxi-camera-moves，只借方法自写适配）：先看这镜讲什么、主体怎么动、观众情绪，再从静止锁定、缓推、后拉、摇移、横移、四种跟拍、升降、小弧线、移焦里选；一句话写满方向速度+机位+景别起止+焦点+与动作对位+结尾落点；长镜运镜设计成撑满整镜的完整运动弧线、一镜到底写清整段镜头路径，不要前2秒动完后面僵住；相邻镜不重复。衔接写清顺运镜走完还是在自然点切镜，前后姿势位置道具光线接得上；逐镜可编辑增删调序。
+7. 分镜图（旁聊图生图交接，不上传回填）：空间内生图带不了参考图像素，所以每镜一张任务卡——本镜画面说明、需参考的素材清单（编号+中文名+助手电脑完整路径）、一键复制「分镜图生成提示词」。提示词自包含：说明图生图严格参考下列素材文件（逐条完整路径，参考图就是唯一标准、不再复述锁定描述）、融合要求、本镜动作、神态字段全文、成片想象稿、景别、9:16、画面禁文字水印、负向词、生成2张候选、选定后助手直接保存到 keyframes/Kxx-shotxx.png 并告知用户。提示词必须区分：身份锁定不可变（毛色花纹体型眼色配饰场景道具严格照参考图）；表情按神态字段——无表情镜就画自然平静脸、不要硬加表情不要夸张拟人化（负向词加 exaggerated expression/human-like facial expression/wide grin），表情点镜按具体动作画到位但克制真实、不要照搬三视图默认脸抹掉表情也不要夸张（负向词加 stiff frozen expression/exaggerated human-like expression）。选图标准写进提示词和界面：无表情镜2张选1先看自然真实没有硬加表情，表情点镜先看表情到位且克制，再看一致性构图。分镜图文件本来就在助手电脑目录里（资产步已保存或用户已给资产包 zip），所以不要让用户把分镜图照片上传回工作台锁定，也不要在空间里生成分镜图候选；不要让用户手动标记保存：每次进入分镜图步（及视频/发布步）自动快速检测——只查文件是否存在、绝不读图看内容。界面先秒显上次检测结果（计数/折叠/复制都不等检测），后台只查未保存的镜（已确认存在的默认仍在、不重查），全部已保存时服务端直接回上次结果、根本不启动任务。需要查时服务端 requestKeyframeCheck 用 ctx.agent.spawnTask 启动极简助手任务：提示词只给一条现成 shell 命令批量 stat 待查的 ~/workspace/your_files/pet-factory/p<项目ID>/keyframes/Kxx-shotxx.png（同名主干 .jpg/.jpeg/.webp 也算、大小>0），禁止读图/逐个推理/列目录，拿到输出立刻 confirmKeyframeCheck 回写镜号（带本轮 token，旧轮迟到回写忽略，自动检测结果与已确认存在的取并集），界面 1.2 秒轮询 getKeyframeCheck、完成即停。检测本身毫秒级，瓶颈只在助手任务启动，所以尽量少启动、启动只干这一件事；特权通道查的是沙箱同名路径（假阳性）不能用来查真实目录。检测完成更新计数（如13/13）；有图的镜卡自动折叠成一行「K01 镜1 · 已保存」+展开按钮（点展开看详情/重新复制提示词重做，收起折回），没图的展开显示素材路径与复制提示词按钮，并自动滚到第一张未保存的镜，用户不用滑过已完成的。旧手动标记只作从未检测过时的临时显示。另留一个「重新检测」按钮：手动点才全量核对全部镜（文件被删这时才感知、变回未保存展开），生成完不离步也点它刷新。轮询防刷新循环（重要）：检测每进入只发一次、已有一轮在飞不叠加、完成后立刻停轮询；保存/检测/删除的助手回写确认绝不能 invalidate 全部查询（整份state重拉在手机上像刷新重进，重进又发检测会反复循环到复制不了提示词），状态只靠界面轮询 getSaveStatus/getKeyframeCheck 局部更新计数与折叠；状态没变不重渲染，检测完成不抢滚动位置（用户已滚下去复制时不自动滚动），整份state重拉/失败不卸载当前界面，保存完成后停留在原地不跳步。视频步与发布前检查的分镜图齐全判断同样用检测结果，任务包始终按确定路径引用分镜图文件。
+8. 生成视频（整组一条视频，单组最长30秒一口气生成）：按组一键复制任务包到旁聊。任务包自包含：项目目录、成片想象稿全文（先通读想象成片再生成）、每镜分镜图文件完整路径、相关资产文件路径（只列路径、不复述锁定描述）、每镜按长镜时间段写（0–10秒、10–20秒…，含连续动作串、神态、景别、单独一行具体运镜、与下一镜怎么衔接，不写「节拍」），并写明每段按运镜行执行、一个主运动撑满整段、不自行叠加环绕甩镜大幅晃动也不前几秒动完后面僵住。视频提示词是重中之重，表情表演和运镜同等认真但克制真实：每组任务包单列「表情表演」段，按时间段逐段写——无表情段写自然呼吸、眼神放松/专注、偶尔自然眨眼游移，不硬加戏；表情点段写情绪弧线（起始→触发点→转变→落点）、眨眼/眼神/瞳孔/嘴巴/歪头/胡须/尾巴/呼吸微动作，幅度按真实宠物、不要夸张拟人化，转变与动作叫声字幕点对齐、转场前后连续不跳变、强度4-5高潮段才近景特写。身份锁定不可变（毛色配饰眼色照参考图）；负面词按段取：无表情段加 exaggerated expression/human-like facial expression，表情点段加 stiff frozen expression/exaggerated human-like expression；给无表情段硬加夸张表情或把表情点演成僵硬平静脸都算失败。任务包还含字幕表（同样按时间段）、负向词、声音规则随方向（唱歌/说话方向写后期配音+对口型台词歌词、不用宠物叫声代替；其他方向无人声只有宠物叫声）、画面禁文字。分镜图只是每个时间段的构图与形象参考，不是必须定格的首帧。整组一次生成一条视频，不要逐镜分开生成再拼接；长镜为主能一镜到底就一镜到底，真需要换景别/角度/场景时才在动作完成/视线移动/声音衔接自然处切镜，前后接得上；不要无理由跳切、不要为了对齐整秒把动作生硬切断，时间段是大致位置、动作完整自然优先。助手按路径读取分镜图生成视频保持一致性（空间内不能直连视频生成就如实标注，不模拟进度），状态回填，成片可上传回填归档。
+9. 发布包导出：抖音格式标题/文案/标签/置顶评论/封面大字，AI 生成可编辑；发布前检查并入此步（分镜图按第7步的目录自动检测结果检查）。封面和分镜图同一套旁聊交接（重要）：不要在空间里生成封面——空间生图带不了锁定资产的像素，生成出来不算参考了资产图，也不许标「与资产图一致/推荐」误导用户。封面区改为一键复制「封面生成提示词」+上传回填（1–2张选1张设为封面，可预览/更换）：提示词自包含，先读取助手电脑素材文件作为参考图，只列编号/名字/完整路径（角色三视图、相关场景、道具，可选一镜最具代表性的分镜图 K 编号路径），一句严格照参考图不得改动、不复述锁定特征长描述；写清封面构图（9:16、主体突出、表情抓眼、留标题排版空间但画面内不生成文字/水印/logo）、生成2张选1、选定后保存到 cover/cover.png 并发用户上传回工作台。已有旧版空间内生成的封面候选保留可看，但标注「旧版空间生成（未带参考像素）」。整包 zip 导出 = 项目目录全部资产：在原有基础上补齐每组回传视频 videos/group01.mp4…、选定封面 cover/cover.png、资产锁定图 assets/、空间里确有的分镜图 keyframes/（分镜图文件在助手电脑目录、空间没有的要在清单里明说缺项不静默省略）、manifest.json、素材清单、剧本/分镜表/字幕表/视频任务包/发布包文本，目录结构与助手电脑 pet-factory/p<项目ID>/ 一致。导出前先显示打包清单（逐项列将打包什么、缺什么，如某组视频未回传、封面未选定），用户确认后才导出；视频大文件分片流式打包（Blob 分片组装、CRC 分片计算让出主线程）不要卡死，单项失败如实报错并说明其余已打包部分。保存图片走系统分享优先。
+
+- 统一数据源（重要，整条流水线前后不矛盾）：成片想象稿+分镜表是唯一数据源：先想象成片写想象稿，分镜从想象稿拆，分镜图提示词和视频任务包必须从同一份想象稿+分镜结构化数据（动作/神态/景别/运镜/字幕/声音/时长/场景/衔接/资产编号）派生生成并带想象稿全文，逐镜引用字段原文，不许下游各自再编一套（想象稿说A、分镜说B、视频说C）。情绪弧线与分镜神态一致、时间段与分镜时长一致、字幕声音一致、资产编号一致；提示词/任务包文本带签名（想象稿+分镜派生输入哈希），改想象稿或分镜旧版作废。用户改了想象稿或分镜后，已复制出去的分镜图提示词/视频任务包按签名比对标「已过期，需重新复制」，想象稿改了而分镜没重拆要在分镜步和自检里明说；已保存分镜图在画面字段改动后标待确认。视频步生成/复制任务包前做一致性自检：逐镜核对镜数、编号不重复、时长（单镜≤30秒、单组≤30秒、短于5秒的碎镜警告建议合并）、动作/神态/景别/运镜齐全（无表情写明「无表情，自然状态」算齐全）、神态强度4-5必须是近景特写且数量过多警告克制、想象稿是否存在/是否与分镜对齐、字幕声音、资产编号对齐（角色资产已锁定、场景有对应资产），有冲突在界面明说哪镜哪项不一致并拦住复制（不带病生成），不完整但不矛盾的给警告不拦。
+- 图片库只保留资产锁定的图片：未锁定候选图、生成历史、上传参考图不进图片库；图片库只展示已锁定的角色/场景/道具图，可查看、保存、导出。萌宠宇宙资产库同理只收已锁定资产。
+- 素材落盘约定（写死、全空间一致）：每项目一目录 ~/workspace/your_files/pet-factory/p<项目ID>/，assets/characters/、assets/scenes/、assets/props/ 存资产锁定图，keyframes/ 存助手选定后直接保存的分镜图，cover/cover.png 存选定封面，videos/group01.mp4… 存每组回传成片，manifest.json + 素材清单.txt 记录编号、中文名、类型、文件路径，复用资产另记 reusedFrom（源项目/原编号/原名字/原路径）与 copyFrom 并写清源路径→目标路径复制关系，分镜图逐镜列目标路径与是否已保存（以 keyframes/ 目录自动检测为准，检测结果存 keyframe_checks 表）。文件名编号+英文类型避免路径问题：A01-character-threeview.png（每只萌宠一张三视图合图）、A02-scene-<slug>.png、A03-prop-<slug>.png、K01-shot01.png。落盘通道（重要，已实测）：空间服务端的文件系统是沙箱，写同名路径到不了助手电脑、回读校验是假阳性，绝不能把沙箱写入当保存成功。快速通道（默认）：生成/上传的原图（WebP/JPEG）本就在助手电脑的空间 blobs 目录（~/workspace/ts-spaces/<slug>/blobs/index.sqlite 按 key=blobKey 查 object_id、文件在 blobs/objects/<object_id前2位>/<object_id>），手机不上传任何图片；requestAssistantSave(mode=direct) 用 ctx.agent.spawnTask 启动助手任务，任务里是一条现成 python 脚本（条目 JSON 内嵌）：4 线程并行按 blobKey 读原图转 PNG（compress_level=1、保 alpha）写入目标路径、复用资产先从源项目目录复制、逐张校验、写 manifest/素材清单、打印 saved/failed JSON，助手据此 confirmSavedToDisk 回写。实测 10 张原图落盘成约23MB PNG 只要约1.6秒；旧通道手机转 PNG 分200k片顺序上传约155次+助手逐片拉 base64 约77次，禁止再用。后台增量存：进入资产步起有待存资产停3秒自动后台交助手存（同一批待存签名只自动试一次），保存按钮只补剩余待存，期间新锁定的接着下一批；界面逐张显示等待/上传中/落盘中/已存/失败+总进度条，轮询 getSaveStatus 局部更新不整页刷新。兜底通道（直存失败的那几张才走）：客户端把 WebP/JPEG 原图（大 PNG 才转 WebP q0.92）600k 大分片、4张并行 uploadMaterialChunk 上传，requestAssistantSave(mode=upload) 让助手 exportMaterialData length=1200000 大分片拉取（普通图一张一次）解码转 PNG 落盘，单张失败只重试那张。已存的不重复交：服务端按快照编号+imageId+路径过滤已确认存入的，全部已存 total=0 不启动任务。只有助手校验回写确认后才提示已保存到助手电脑。保存状态逐张记：交给助手时快照这一批（与未确认批次合并），confirmSavedToDisk 按 savedPaths 逐张记已存、未确认的留在 pending（partial=true 为中途进度），getSaveStatus 返回逐张已存快照供界面算待存张数。zip 导出保留为兜底。
+- 图生图参考：空间生图接口不支持传入参考图片时，不要假装像素级参考；分镜图走上面的旁聊交接（素材落盘+提示词引用文件路径+助手直接保存分镜图+进分镜图步自动检测目录折叠已完成镜，不上传回填、不手动标记）。资产图在空间内用 Muse 原生生图；只有空间内生成带不了参考图像素时，才临时把参考图识图成描述带入（第一步上传三视图不识图）。封面和分镜图一样走旁聊交接（复制含素材完整路径的提示词、助手真参考资产文件生成、用户上传回填选定），不要在空间里生成封面、不要给封面候选标「与资产图一致」。设置页只留「拿去其他 Muse 用」一整块（复制建厂文本、导入项目 JSON），不要做生图参考方式/外部接口设置块，不要让用户填 Base URL/模型/API Key。
+- 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
+- 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
+- 版本管理（重要，别的 Muse 更新源码靠它）：空间有语义化版本号，当前基线 v1.0.0（2026-12-20）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码根目录另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（更新流程）。以后每次改空间必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.0.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥）。别的 Muse 拿到新版复刻包更新本地空间时：先看版本号比对（新包不高于本地不要降级覆盖），读 CHANGELOG 本地版之后每条，备份本地数据，只替换源码文件、保留本地项目数据与图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除），只跑新增迁移，按验收清单自测，汇报旧版→新版。这条规则同时写进 AGENTS.md 与安装说明，更新时不要删掉。`;
+
+/* ---------------- main ---------------- */
+
+interface Slot { status: "loading" | "ok" | "fail"; image: Img | null; error: string | null }
+
+const btnCls = "rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[13px]";
+const btnAccent = "rounded-md bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--on-accent)] disabled:opacity-50";
+const btnDark = "rounded-md bg-[var(--text)] px-4 py-2 text-[13px] font-medium text-[var(--paper)] disabled:opacity-50";
+const inputCls = "w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[14px]";
+const labelCls = "text-[12px] font-medium text-[var(--dim)]";
+
+/** 高度随内容自适应的文本框：全文直接可见，不在框内滚动。 */
+function AutoGrowTextarea({ label, value, onChange, placeholder = "" }: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const resize = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    // scrollHeight 不含边框，补 2px 避免最后一行贴边/被裁。
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, []);
+  useLayoutEffect(resize, [value, resize]);
+  useEffect(() => {
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [resize]);
+  return (
+    <div>
+      <label className={labelCls}>{label}</label>
+      <textarea ref={ref} aria-label={label} rows={3} value={value} placeholder={placeholder}
+        className={`${inputCls} mt-1 resize-none overflow-hidden leading-relaxed`}
+        onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  // 整份 state（全部项目+图片）只在明确失效时重拉：切回前台/重连不
+  // 自动 refetch，避免手机上页面像被刷新、滚动与展开状态被打断。
+  const state = useQuery({
+    queryKey: ["state"],
+    queryFn: () => api.getState({}),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const invalidate = useCallback(() => queryClient.invalidateQueries({ queryKey: ["state"] }), [queryClient]);
+
+  const [view, setView] = useState<View>("home");
+  /* 第2步两条路线（proj.topicRoute）：manual 自己输入主题+AI想象出
+   * 选题角度；inspire 没灵感选方向先联网搜热点再出 3 张灵感卡，点卡即定主题直接
+   * 下一步，绝不再出现 AI想象 二次生成。切路线不触发生成。 */
+  const [inspireDir, setInspireDir] = useState("");
+  const [ideas, setIdeas] = useState<Idea[] | null>(null);
+  const [ideasBusy, setIdeasBusy] = useState(false);
+  const [ideasError, setIdeasError] = useState("");
+  const [ideasMeta, setIdeasMeta] = useState<{ searched: boolean; searchNote: string; sources: { title: string; url: string }[] } | null>(null);
+  const [inspireHint, setInspireHint] = useState("");
+  const [pickedIdea, setPickedIdea] = useState("");
+  const seenIdeasRef = useRef<string[]>([]);
+  const [toast, setToast] = useState("");
+  const [lightbox, setLightbox] = useState<Img | null>(null);
+  const [localImages, setLocalImages] = useState<Record<number, Img>>({});
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [projectTitle, setProjectTitle] = useState("");
+  const [proj, setProj] = useState<Project | null>(null);
+  /* 分镜图自动检测：进入分镜图步（及视频/发布步）自动核对助手电脑
+   * keyframes/ 目录，present 是检测到有图的镜号集合，为唯一真相；
+   * 检测返回前（从未检测过）才用旧手动标记临时显示。已保存的镜卡
+   * 默认折叠成一行，expandedKfShots 只记手动展开的。 */
+  const [kfCheck, setKfCheck] = useState<{
+    projectId: number; status: string; present: Set<string> | null; detail: string;
+  } | null>(null);
+  const [expandedKfShots, setExpandedKfShots] = useState<Set<string>>(new Set());
+  const kfCheckEntryRef = useRef<string>("");
+  const kfScrollRef = useRef<string>("");
+  // 检测轮询的代次与在飞标记：同一项目同时只跑一轮轮询，新一轮或
+  // 离开项目让旧轮询立刻停，不叠加、不在后台继续刷状态。
+  const kfCheckRunRef = useRef(0);
+  const kfCheckInFlightRef = useRef<number | null>(null);
+  const shotDoneAt = useCallback((shot: Shot, index: number): boolean => {
+    if (kfCheck && kfCheck.projectId === projectId && kfCheck.present) {
+      return kfCheck.present.has(shotCode(shot, index));
+    }
+    return shotKeyframeDone(shot);
+  }, [kfCheck, projectId]);
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "dirty">("saved");
+  const [aiBusy, setAiBusy] = useState<AiKind | null>(null);
+  const [aiOptions, setAiOptions] = useState<Array<{ topic: string; hook: string; script: string }> | null>(null);
+  // 选题卡是为哪个主题生成的：主题改了/换了（清空、选灵感卡）旧卡就
+  // 不再显示，点「AI想象」按新主题重新生成，不冒出上一主题的卡。
+  const [aiOptionsFor, setAiOptionsFor] = useState("");
+  const [scriptPreview, setScriptPreview] = useState<{ script: string } | null>(null);
+  const [visionPreview, setVisionPreview] = useState<{ vision: string } | null>(null);
+  const [genBusyKeys, setGenBusyKeys] = useState<Set<string>>(new Set());
+  /** 正在 AI 融合增强提示词的资产 id（融合完才开始生图）。 */
+  const [enhancingId, setEnhancingId] = useState<string | null>(null);
+  const [batchGen, setBatchGen] = useState<{ total: number; done: number; queue: string[] } | null>(null);
+  const batchCancelRef = useRef(false);
+  const [genElapsed, setGenElapsed] = useState(0);
+  const [slotsByKey, setSlotsByKey] = useState<Record<string, Slot[]>>({});
+  const [exportPreview, setExportPreview] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportFailures, setExportFailures] = useState<string[]>([]);
+  const [coverKfShotId, setCoverKfShotId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ text: string; confirmLabel?: string; action: () => void } | null>(null);
+  /** AI 语义匹配到的可复用候选：assetId → [{key,score,reason}]，与本地匹配合并展示。 */
+  const [aiReuseMatches, setAiReuseMatches] = useState<Record<string, Array<{ key: string; score: number; reason: string }>>>({});
+  const [reuseChecking, setReuseChecking] = useState(false);
+  const [reuseBusyKey, setReuseBusyKey] = useState<string | null>(null);
+  const reuseCheckedRef = useRef<Set<string>>(new Set());
+  /** 萌宠宇宙库手动选图面板：从某张资产卡的「从宇宙库选」打开，
+   *  默认只显示与本卡同类型的旧项目锁定资产，选一件填入本卡。 */
+  const [universeForAssetId, setUniverseForAssetId] = useState<string | null>(null);
+  const [universeFilter, setUniverseFilter] = useState<"全部" | Asset["kind"]>("全部");
+  const [universeSearch, setUniverseSearch] = useState("");
+  const [universePickedKey, setUniversePickedKey] = useState<string | null>(null);
+  /** 第1步「从宇宙库选萌宠」面板：只列其他项目已锁定的角色三视图，
+   *  可勾选多只，确认后每只建一张萌宠卡（名字+三视图复制进来）。 */
+  const [petUniverseOpen, setPetUniverseOpen] = useState(false);
+  const [petUniversePicked, setPetUniversePicked] = useState<string[]>([]);
+  const [petUniverseSearch, setPetUniverseSearch] = useState("");
+  const [petUniverseBusy, setPetUniverseBusy] = useState(false);
+  /** 资产卡候选区展开状态（只记手动展开的已锁定卡）：已锁定默认折叠成
+   *  一行「已锁定 · 候选N张」，未锁定正常展开；不持久化，重新打开
+   *  页面/项目已锁定的卡一律默认折叠。点重新生成/上传/从宇宙库选
+   *  自动展开，选定/上传/复用锁定后自动折回。 */
+  const [expandedAssetIds, setExpandedAssetIds] = useState<Set<string>>(new Set());
+  const expandAssetCandidates = useCallback((assetId: string) => {
+    setExpandedAssetIds((prev) => (prev.has(assetId) ? prev : new Set(prev).add(assetId)));
+  }, []);
+  const collapseAssetCandidates = useCallback((assetId: string) => {
+    setExpandedAssetIds((prev) => {
+      if (!prev.has(assetId)) return prev;
+      const next = new Set(prev);
+      next.delete(assetId);
+      return next;
+    });
+  }, []);
+
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snapshotRef = useRef<{ id: number | null; title: string; proj: Project | null }>({ id: null, title: "", proj: null });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileTargetRef = useRef<{ kind: "pets" | "asset" | "video" | "importProject" | "cover"; id?: string; group?: number } | null>(null);
+  const autoRanRef = useRef<Set<string>>(new Set());
+  const lastGenInputRef = useRef<Record<string, Parameters<typeof api.runGenerate>[0]>>({});
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 3800);
+  }, []);
+
+  const imagesById = useMemo(() => {
+    const map = new Map<number, Img>();
+    for (const img of state.data?.images ?? []) map.set(img.id, img);
+    for (const img of Object.values(localImages)) map.set(img.id, img);
+    return map;
+  }, [state.data, localImages]);
+  const imgOf = useCallback((id: number | null | undefined) => (id ? imagesById.get(id) ?? null : null), [imagesById]);
+
+  /** 萌宠宇宙资产库：其他所有项目已锁定的资产（只算锁定图），供复用检查与手动挑选。 */
+  const universeAssets = useMemo<UniverseAsset[]>(() => {
+    const out: UniverseAsset[] = [];
+    const seen = new Set<string>();
+    for (const row of state.data?.projects ?? []) {
+      if (row.id === projectId) continue;
+      let p: Project;
+      try { p = normalizeProject(JSON.parse(row.dataJson)); } catch { continue; }
+      p.assets.forEach((a, ai) => {
+        if (!a.imageId) return;
+        const img = imagesById.get(a.imageId);
+        if (!img) return;
+        const code = assetCode(a, ai);
+        const key = `${row.id}:${code}:${a.imageId}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({
+          key,
+          projectId: row.id,
+          projectTitle: row.title,
+          code,
+          kind: a.kind,
+          name: a.name || "未命名",
+          imageId: a.imageId,
+          img,
+          sourcePath: projectDir(row.id) + assetRelativePath(a.kind, code, a.name),
+        });
+      });
+    }
+    return out;
+  }, [state.data, projectId, imagesById]);
+
+  /** 某张未锁定资产卡的可复用候选：本地同名/近义匹配 + AI 语义匹配合并，
+   *  用户说过「不用」的去掉，按分数排，最多 3 个。 */
+  const reuseMatchesFor = useCallback((asset: Asset): ReuseMatch[] => {
+    if (asset.imageId || !asset.name.trim()) return [];
+    const dismissed = new Set(asset.reuseDismissed ?? []);
+    const byKey = new Map<string, ReuseMatch>();
+    for (const uni of universeAssets) {
+      if (dismissed.has(uni.key)) continue;
+      const local = localReuseScore(asset, uni);
+      if (local) byKey.set(uni.key, { uni, score: local.score, reason: local.reason });
+    }
+    // 本项目已锁定的同类资产也算匹配源：第1步从宇宙库选/上传的萌宠
+    // 本身就是角色资产卡，万一另有一张同名未锁定卡，命中这张已选
+    // 三视图直接复用同一张，不用重新生成。
+    (proj?.assets ?? []).forEach((a, ai) => {
+      if (a.id === asset.id || a.kind !== asset.kind || !a.imageId) return;
+      const img = imagesById.get(a.imageId);
+      if (!img) return;
+      const code = assetCode(a, ai);
+      const uni: UniverseAsset = {
+        key: `self:${a.id}:${a.imageId}`,
+        projectId: projectId ?? 0,
+        projectTitle: projectTitle || "本项目",
+        code,
+        kind: a.kind,
+        name: a.name || "未命名",
+        imageId: a.imageId,
+        img,
+        sourcePath: projectDir(projectId) + assetRelativePath(a.kind, code, a.name),
+        reusedFrom: a.reusedFrom ?? null,
+      };
+      if (dismissed.has(uni.key)) return;
+      const local = localReuseScore(asset, uni);
+      if (local) {
+        byKey.set(uni.key, {
+          uni,
+          score: Math.max(local.score, 95),
+          reason: asset.kind === "角色" ? "第1步已选好这只萌宠的三视图，直接用同一张" : "本项目已有这项的锁定图，直接用同一张",
+        });
+      }
+    });
+    for (const m of aiReuseMatches[asset.id] ?? []) {
+      if (dismissed.has(m.key)) continue;
+      const uni = universeAssets.find((u) => u.key === m.key);
+      if (!uni || uni.kind !== asset.kind) continue;
+      const prev = byKey.get(m.key);
+      if (!prev || m.score > prev.score) {
+        byKey.set(m.key, { uni, score: m.score, reason: m.reason || prev?.reason || "AI 判断是同一事物" });
+      }
+    }
+    return [...byKey.values()].sort((x, y) => y.score - x.score).slice(0, 3);
+  }, [universeAssets, aiReuseMatches, proj, projectId, projectTitle, imagesById]);
+
+  /* autosave */
+  useEffect(() => {
+    snapshotRef.current = { id: projectId, title: projectTitle, proj };
+  }, [projectId, projectTitle, proj]);
+
+  const persist = useCallback(async () => {
+    const snap = snapshotRef.current;
+    if (!snap.id || !snap.proj) return;
+    setSaveState("saving");
+    try {
+      await api.saveProject({
+        id: snap.id,
+        title: snap.title.trim() || "未命名萌宠视频",
+        status: snap.proj.step >= 9 ? "已完成" : "制作中",
+        dataJson: JSON.stringify(snap.proj),
+      });
+      setSaveState("saved");
+    } catch {
+      setSaveState("dirty");
+    }
+  }, []);
+
+  const patch = useCallback((partial: Partial<Project>) => {
+    setProj((p) => (p ? { ...p, ...partial } : p));
+    setSaveState("dirty");
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => void persist(), 900);
+  }, [persist]);
+
+  const goStep = useCallback((step: number) => {
+    patch({ step: Math.min(9, Math.max(1, step)) });
+    window.scrollTo({ top: 0 });
+  }, [patch]);
+
+  /** 项目标题随主题更新：标题还是「未命名萌宠视频」或正好等于上一版
+   *  主题时，主题确定/改动就同步标题；用户自己在顶部改过标题
+   *  （与主题不一致）则不覆盖。 */
+  const syncTitleWithTheme = useCallback((theme: string, prevTheme: string) => {
+    const t = theme.trim().slice(0, 40);
+    if (!t) return;
+    setProjectTitle((cur) => (cur === "" || cur === "未命名萌宠视频" || cur === prevTheme.trim().slice(0, 40) ? t : cur));
+    setSaveState("dirty");
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => void persist(), 900);
+  }, [persist]);
+
+  /* project open/create */
+  const openProject = useCallback((id: number, title: string, dataJson: string) => {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(dataJson); } catch { parsed = null; }
+    const p = normalizeProject(parsed);
+    setProjectId(id);
+    setProjectTitle(title);
+    setProj(p);
+    setAiOptions(null);
+    setAiOptionsFor("");
+    setScriptPreview(null);
+    setVisionPreview(null);
+    setInspireDir(p.direction || "");
+    setIdeas(null);
+    setIdeasMeta(null);
+    setIdeasError("");
+    setInspireHint("");
+    setPickedIdea("");
+    setExpandedAssetIds(new Set());
+    kfCheckEntryRef.current = "";
+    kfScrollRef.current = "";
+    setPetUniverseOpen(false);
+    setPetUniversePicked([]);
+    autoRanRef.current = new Set();
+    setView("wizard");
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const generateIdeas = useCallback(async (dirOverride?: string) => {
+    if (ideasBusy) return;
+    setIdeasBusy(true);
+    setIdeasError("");
+    try {
+      // 灵感在第2步生成，此时第1步已选过萌宠：只带本项目已选定并
+      // 命名的萌宠名字（角色资产卡），灵感就用它的名字；跳过/没选/
+      // 没命名则传空、用泛称。绝不带宇宙库其他萌宠/旧项目的名字。
+      const petNames = [...new Set((proj?.assets ?? [])
+        .filter((a) => a.kind === "角色" && a.name.trim())
+        .map((a) => a.name.trim()))].slice(0, 6);
+      const data = await api.aiInspiration({
+        direction: dirOverride ?? (inspireDir || "随机"),
+        avoid: seenIdeasRef.current.slice(-36),
+        petNames,
+      });
+      if (data.ideas.length === 0) { setIdeasError("这次没想出灵感，再点一次试试。"); return; }
+      seenIdeasRef.current = [...seenIdeasRef.current, ...data.ideas.map((i) => i.title)];
+      setIdeas(data.ideas);
+      setIdeasMeta({ searched: data.searched, searchNote: data.searchNote, sources: data.sources });
+      setPickedIdea("");
+    } catch (e) {
+      setIdeasError(e instanceof Error ? e.message : "AI 灵感生成失败，再试一次。");
+    } finally {
+      setIdeasBusy(false);
+    }
+  }, [ideasBusy, inspireDir, proj]);
+
+  const startNew = useCallback(async () => {
+    // 入口顺序：首页点新建直接进第1步选萌宠，主题和灵感在第2步。
+    const p = emptyProject();
+    const title = "未命名萌宠视频";
+    try {
+      const { id } = await api.createProject({ title, template: "pet", status: "制作中", dataJson: JSON.stringify(p) });
+      setProjectId(id);
+      setProjectTitle(title);
+      setProj(p);
+      setAiOptions(null);
+      setAiOptionsFor("");
+      setScriptPreview(null);
+      setVisionPreview(null);
+        setInspireDir("");
+      setIdeas(null);
+      setIdeasMeta(null);
+      setIdeasError("");
+      setPickedIdea("");
+      setExpandedAssetIds(new Set());
+      setPetUniverseOpen(false);
+      setPetUniversePicked([]);
+      autoRanRef.current = new Set();
+      setView("wizard");
+      void invalidate();
+      window.scrollTo({ top: 0 });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "新建失败");
+    }
+  }, [invalidate, showToast]);
+
+  /* ---------- AI text stages ---------- */
+  const aiContext = useCallback((kind: AiKind): string => {
+    if (!proj) return "";
+    // 萌宠称呼只认本项目（通用版）：第1步已选定并命名的萌宠（本项目
+    // 角色资产卡）才有名字；没选定就用泛称，绝不把宇宙库/旧项目已有
+    // 萌宠的名字与设定默认带进选题/剧本/分镜/发布包。用户在主题里
+    // 自己写了名字时，主题原文就在上下文里，AI 照那个名字用。
+    const petNames = [...new Set(proj.assets
+      .filter((a) => a.kind === "角色" && a.name.trim())
+      .map((a) => a.name.trim()))];
+    const lines = [
+      "抖音 9:16 萌宠短视频，萌宠自拍/三脚架/第三人称跟拍感，画面内无文字，字幕后期添加。",
+      PET_PERSONA,
+      petNames.length > 0
+        ? `本项目已选定的萌宠：${petNames.join("、")}。选题/剧本/分镜/发布包里就用这些名字称呼它们，不要改名，也不要引入其他萌宠名字。`
+        : "本项目还没选定萌宠：只用「小猫/小狗/萌宠」泛称，不要给萌宠起具体名字，也不要假设它是之前项目里的哪只；只有用户主题/选题里自己写了名字时才用那个名字。",
+      proj.idea && `用户主题：${proj.idea}`,
+      proj.direction && directionRule(proj.direction),
+      proj.topic && `选题：${proj.topic}`,
+      proj.hook && `钩子：${proj.hook}`,
+      proj.script && `剧本（一段完整故事）：${proj.script}`,
+      proj.vision.trim() && `成片想象稿（先想象后制作的依据，分镜/提示词都照它，不许另编一套）：${proj.vision.trim()}`,
+      // 资产提取只依据剧本+想象稿（资产在分镜之前），不带分镜。
+      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
+      // 资产只报名字和是否已锁定图：没有锁定特征描述，形象以参考图为准，
+      // 场景/道具的样子由剧本和分镜上下文决定。
+      ...proj.assets.map((a) => `资产[${a.kind}]${a.name || "未命名"}${a.imageId ? "（已锁定参考图）" : "（还没锁定图）"}`),
+      // 旧项目资产名只在资产提取时带、且只带场景/道具：给剧本/分镜里
+      // 已出现的同一场景/道具沿用同名，资产步才能匹配复用旧图。角色
+      // 名字绝不从宇宙库带——角色称呼只认本项目已选萌宠与剧本原文，
+      // 选题/剧本/分镜/发布包更不带任何旧项目资产名。
+      kind === "extract" && universeAssets.some((u) => u.kind !== "角色") && `之前项目已锁定的场景/道具（萌宠宇宙，只用于命名对齐：剧本/分镜里出现的同一场景/道具沿用这个名字不要换叫法，没出现的不要写进资产清单）：${[...new Map(universeAssets.filter((u) => u.kind !== "角色").map((u) => [`${u.kind}:${u.name}`, u])).values()].slice(0, 40).map((u) => `[${u.kind}]${u.name}`).join("、")}`,
+    ].filter(Boolean);
+    return lines.join("\n").slice(0, 13500);
+  }, [proj, imagesById, universeAssets]);
+
+  const aiGenerate = useCallback(async (kind: AiKind, brief: string, opts?: { preview?: boolean; keepVision?: boolean }) => {
+    if (!proj || aiBusy) return;
+    setAiBusy(kind);
+    try {
+      const data: AiResult = await api.aiStage({ kind, template: "抖音萌宠短视频", brief, context: aiContext(kind) });
+      if (kind === "topic") {
+        if (data.options.length === 0) { showToast("这次没生成出选题方向，再试一次"); return; }
+        setAiOptions(data.options);
+        setAiOptionsFor(proj.idea.trim());
+      } else if (kind === "script") {
+        if (!data.script.trim()) { showToast("这次没生成出故事，再试一次"); return; }
+        if (opts?.preview) {
+          // 重新生成先预览，用户确认才应用，不覆盖已改内容。
+          setScriptPreview({ script: data.script.trim() });
+          showToast("新故事已生成，先预览再决定用不用");
+        } else {
+          patch({ script: data.script.trim(), scenes: [] });
+          showToast("故事已写好，可直接改");
+        }
+      } else if (kind === "vision") {
+        if (!data.vision.trim()) { showToast("这次没想象出成片，再试一次"); return; }
+        if (opts?.preview) {
+          // 重新想象先预览，用户确认才应用，不覆盖已改的想象稿。
+          setVisionPreview({ vision: data.vision.trim() });
+          showToast("新想象稿已生成，先预览再决定用不用");
+        } else {
+          patch({ vision: data.vision.trim() });
+          showToast(proj.shots.length > 0
+            ? "成片想象稿已更新——分镜还是按旧想象稿拆的，去分镜步重新拆对齐"
+            : "成片想象稿已写好，可直接改，改完下一步定资产");
+        }
+      } else if (kind === "storyboard") {
+        if (data.shots.length === 0) { showToast("这次没拆出分镜，再试一次"); return; }
+        let flagged = 0;
+        const shots = data.shots.map((s, i) => {
+          const old = proj.shots[i];
+          const oldDone = old ? shotKeyframeDone(old) : false;
+          const keep = oldDone && old?.action === s.action;
+          if (oldDone && !keep) flagged++;
+          return mkShot({
+            // 长镜下限5秒、单镜上限30秒：AI 偶尔拆出碎镜也在这里收住。
+            duration: Math.min(30, Math.max(5, Math.round(s.duration) || 5)),
+            shotSize: s.shotSize, camera: s.camera ?? "", expression: s.expression ?? "", action: s.action, scene: s.scene, continuity: s.continuity,
+            subtitle: s.subtitle, sound: s.meow,
+            keyframeImageId: old?.keyframeImageId ?? null,
+            keyframeDone: oldDone,
+            candidates: old?.candidates ?? [],
+            needsConfirm: Boolean(oldDone && !keep),
+          });
+        });
+        // 先想象后制作：没现成想象稿时 AI 先想象再拆，想象稿一并存项目；
+        // 按现有想象稿拆时不覆盖用户改过的想象稿。
+        const vision = opts?.keepVision ? proj.vision : (data.vision.trim() || proj.vision);
+        patch({ shots, vision, shotsVisionSig: visionSigOf(vision) });
+        const totalSec = shots.reduce((sum, x) => sum + x.duration, 0);
+        showToast(flagged > 0
+          ? `已先想象成片再拆分镜（${shots.length}镜·约${totalSec}秒），${flagged} 镜动作变了、已保存的分镜图待确认`
+          : `已先想象成片再拆分镜，共 ${shots.length} 镜·约 ${totalSec} 秒，想象稿在第4步成片想象可看可改`);
+      } else if (kind === "camera") {
+        if (data.shots.length !== proj.shots.length) {
+          showToast(`AI 返回 ${data.shots.length} 镜、现有 ${proj.shots.length} 镜，对不上就没应用，再试一次`);
+          return;
+        }
+        patch({ shots: proj.shots.map((s, i) => ({ ...s, shotSize: data.shots[i]?.shotSize || s.shotSize, camera: data.shots[i]?.camera || s.camera })) });
+        showToast(`运镜已按每镜动作重写（${proj.shots.length}镜），分镜步可逐镜改`);
+      } else if (kind === "expression") {
+        if (data.shots.length !== proj.shots.length) {
+          showToast(`AI 返回 ${data.shots.length} 镜、现有 ${proj.shots.length} 镜，对不上就没应用，再试一次`);
+          return;
+        }
+        const filled = data.shots.filter((s) => s.expression?.trim()).length;
+        if (filled === 0) { showToast("这次没补出神态，再试一次"); return; }
+        patch({ shots: proj.shots.map((s, i) => ({
+          ...s,
+          expression: data.shots[i]?.expression?.trim() || s.expression,
+          // 情绪高潮镜顺带改近景/特写（服务端只在强度4-5时改 shotSize）。
+          shotSize: data.shots[i]?.shotSize || s.shotSize,
+        })) });
+        showToast(`神态已补好（${filled}/${proj.shots.length}镜，无表情镜保持自然状态），分镜步可逐镜改`);
+      } else if (kind === "extract") {
+        // 自动建卡：只补还没有的（同类同名/名称互含视为已有），已有资产卡和锁定图不动。
+        const norm = (t: string) => t.replace(/[\s·・、,，:：/／()（）]/g, "");
+        const extracted = data.entities
+          .filter((e) => (e.category === "角色" || e.category === "场景" || e.category === "道具") && e.name.trim())
+          .filter((e) => !proj.assets.some((a) => a.kind === e.category
+            && (norm(a.name) === norm(e.name) || norm(a.name).includes(norm(e.name)) || norm(e.name).includes(norm(a.name)))));
+        // 第1步已选的萌宠本身就是角色资产卡（已带锁定三视图）：提取到的
+        // 角色数不超过已有角色卡数时，不再新增角色卡——AI 换个叫法提取
+        // 的也是这几只萌宠，不能另建一张让用户重新生成。真多出新角色
+        // （提取数 > 已有数）才补多出的那几张。
+        const existingRoleCount = proj.assets.filter((a) => a.kind === "角色").length;
+        const extractedRoleCount = data.entities.filter((e) => e.category === "角色" && e.name.trim()).length;
+        let roleBudget = Math.max(0, extractedRoleCount - existingRoleCount);
+        const fresh = extracted
+          .filter((e) => e.category !== "角色" || (roleBudget > 0 ? (roleBudget--, true) : false))
+          .map((e) => mkAsset({ kind: e.category as Asset["kind"], name: e.name.trim() }));
+        patch({ assets: [...proj.assets, ...fresh], extractSig: assetBasisSig(proj) });
+        showToast(fresh.length > 0
+          ? `AI 已依据剧本+想象稿分析，新增 ${fresh.length} 张资产卡`
+          : "AI 已依据剧本+想象稿分析，资产卡已齐，没有要补的");
+      } else if (kind === "publish") {
+        patch({ publish: { title: data.title, body: data.body, tags: data.tags, pinned: data.pinned, coverText: data.coverText, aiLabel: proj.publish.aiLabel } });
+        if (data.title.trim()) setProjectTitle(data.title.trim().slice(0, 60));
+        showToast("发布包已生成，可直接改");
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "AI 生成失败");
+    } finally {
+      setAiBusy(null);
+    }
+  }, [proj, aiBusy, aiContext, patch, showToast]);
+
+  /* quick flow: entering a step with inputs ready, AI drafts it first.
+   * 第2步例外：主题是用户自己打的，打字绝不自动触发生成——选题方向
+   * 只在用户点按钮时才生成：自己想主题路线点「AI想象」出选题角度；没灵感路线点方向只选中，再点「AI帮我想」才出灵感卡，点卡即定主题不再二次生成。 */
+  useEffect(() => {
+    if (!proj || view !== "wizard" || !projectId || aiBusy) return;
+    const key = (s: string) => `${projectId}:${s}`;
+    // 第三步：剧本为空就自动生成一段完整故事；已有内容（含旧版详细剧本）不自动覆盖，
+    // 重新生成走预览确认，按一段话新形态出。
+    if (proj.step === 3 && (proj.topic.trim() || proj.idea.trim()) && !proj.script.trim() && !autoRanRef.current.has(key("script"))) {
+      autoRanRef.current.add(key("script"));
+      void aiGenerate("script", SCRIPT_BRIEF);
+    }
+    // 第四步成片想象：进入为空时自动想象成片写成想象稿；已有内容不
+    // 自动覆盖，重新想象走预览确认。
+    if (proj.step === 4 && proj.script.trim() && !proj.vision.trim() && !autoRanRef.current.has(key("vision"))) {
+      autoRanRef.current.add(key("vision"));
+      void aiGenerate("vision", VISION_BRIEF);
+    }
+    // 第五步资产锁定：依据剧本+想象稿自动分析角色/场景/道具建卡
+    // （只补缺的，不依赖分镜）；剧本/想象稿没变过就不重复分析。
+    if (proj.step === 5 && proj.script.trim() && proj.extractSig !== assetBasisSig(proj)
+      && !autoRanRef.current.has(key(`extract:${assetBasisSig(proj)}`))) {
+      autoRanRef.current.add(key(`extract:${assetBasisSig(proj)}`));
+      void aiGenerate("extract", "结合剧本和成片想象稿，分析其中的全部角色、场景、道具，只提取还没有建卡的");
+    }
+    // 第六步分镜拆解：按想象稿拆（想象稿在第4步已生成；没有就先想象再拆）。
+    if (proj.step === 6 && proj.script.trim() && proj.shots.length === 0 && !autoRanRef.current.has(key("board"))) {
+      autoRanRef.current.add(key("board"));
+      void aiGenerate("storyboard",
+        proj.vision.trim()
+          ? "按上下文已有的成片想象稿拆分镜：想象稿原样抄回不要改，分镜严格照想象稿的时间段、画面流、切镜点和表情点拆。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；表情克制，大多数镜无表情自然状态；场景名沿用已锁定资产的名字"
+          : "先想象后制作：先想象做好后的成片从头到尾的样子写成成片想象稿，再按想象稿拆分镜。分镜以5秒、10秒左右长镜为主、可更长甚至一镜到底（一次最多30秒），不拆3秒碎镜；表情克制，大多数镜无表情自然状态，只在转折/笑点处写表情",
+        { keepVision: Boolean(proj.vision.trim()) });
+    }
+    if (proj.step === 9 && proj.shots.length > 0 && !proj.publish.title && !autoRanRef.current.has(key("publish"))) {
+      autoRanRef.current.add(key("publish"));
+      void aiGenerate("publish", "生成抖音发布包");
+    }
+  }, [proj, view, projectId, aiGenerate, aiBusy]);
+
+  /* 资产步优先检查可复用旧资产：本地同名/近义匹配立刻能提示，
+   * 再让 AI 按名字+故事上下文做语义匹配补充（同一事物不同叫法）。
+   * 只提示、绝不自动套用；同一批资产+宇宙只查一次，AI 失败就只用本地匹配。 */
+  useEffect(() => {
+    if (!proj || view !== "wizard" || !projectId || proj.step !== 5) return;
+    const needed = proj.assets.filter((a) => !a.imageId && a.name.trim());
+    if (needed.length === 0 || universeAssets.length === 0) return;
+    const sig = `${projectId}|${needed.map((a) => `${a.id}:${a.kind}:${a.name}`).join(",")}|${universeAssets.map((u) => u.key).join(",")}`;
+    if (reuseCheckedRef.current.has(sig)) return;
+    reuseCheckedRef.current.add(sig);
+    let cancelled = false;
+    setReuseChecking(true);
+    void (async () => {
+      try {
+        const { matches } = await api.matchReusableAssets({
+          needed: needed.slice(0, 30).map((a) => ({
+            id: a.id,
+            kind: a.kind,
+            name: a.name.trim(),
+            context: [
+              proj.topic && `选题：${proj.topic}`,
+              proj.script.trim() && `剧本：${proj.script.trim().slice(0, 300)}`,
+              proj.vision.trim() && `成片想象稿：${proj.vision.trim().slice(0, 300)}`,
+            ].filter(Boolean).join("；").slice(0, 600),
+          })),
+          candidates: universeAssets.slice(0, 120).map((u) => ({
+            key: u.key, kind: u.kind, name: u.name, projectTitle: u.projectTitle,
+          })),
+        });
+        if (cancelled || matches.length === 0) return;
+        setAiReuseMatches((prev) => {
+          const next = { ...prev };
+          for (const m of matches) {
+            next[m.assetId] = [...(next[m.assetId] ?? []).filter((x) => x.key !== m.candidateKey),
+              { key: m.candidateKey, score: m.score, reason: m.reason }];
+          }
+          return next;
+        });
+      } catch {
+        // AI 匹配失败不挡流程：本地同名/近义匹配照样提示，宇宙库也能手动挑。
+      } finally {
+        if (!cancelled) setReuseChecking(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [proj, view, projectId, universeAssets]);
+
+  /* ---------- image generation ---------- */
+  useEffect(() => {
+    if (genBusyKeys.size === 0) { setGenElapsed(0); return; }
+    const t = setInterval(() => setGenElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [genBusyKeys]);
+
+  const refTypeOf = (a: Asset) => (a.kind === "角色" ? "角色三视图参考" : a.kind === "场景" ? "场景参考" : "道具参考");
+
+  const describeIfNeeded = useCallback(async (img: Img, refType: string): Promise<string> => {
+    if (img.description?.trim()) return img.description;
+    try {
+      const dataBase64 = await urlToJpegBase64(img.url);
+      const { description } = await api.describeReference({ imageId: img.id, dataBase64, mimeType: "image/jpeg", refType });
+      setLocalImages((m) => ({ ...m, [img.id]: { ...img, description } }));
+      return description;
+    } catch {
+      return "";
+    }
+  }, []);
+
+  const buildRefPayload = useCallback(async (refs: Array<{ img: Img; refType: string; note: string }>) => {
+    const payload = [];
+    for (const r of refs.slice(0, 12)) {
+      // 空间内原生生图带不了参考图像素，识图描述是唯一参考通道，只带这一份。
+      const description = await describeIfNeeded(r.img, r.refType);
+      payload.push({
+        imageId: r.img.id,
+        filename: r.img.filename,
+        refType: r.refType,
+        note: r.note,
+        description,
+      });
+    }
+    return payload;
+  }, [describeIfNeeded]);
+
+  const markGen = useCallback((key: string, on: boolean) => {
+    setGenBusyKeys((prev) => { const n = new Set(prev); if (on) n.add(key); else n.delete(key); return n; });
+  }, []);
+
+  /** Generate 2 asset candidates (no auto-compare; user picks).
+   *  Different keys may generate in parallel (batch); same key never twice.
+   *  Keyframes and the cover are NOT generated here — they go through the
+   *  side-chat handoff so the locked asset pixels are really referenced. */
+  const generate2 = useCallback(async (opts: {
+    key: string;
+    purpose: Purpose;
+    prompt: string;
+    /** 剧本+成片想象稿故事上下文（资产生图必带，见 assetStoryContext）。 */
+    storyContext?: string;
+    scene?: string;
+    camera?: string;
+    refs: Array<{ img: Img; refType: string; note: string }>;
+    quiet?: boolean;
+    onCandidates: (ids: number[]) => void;
+  }): Promise<number> => {
+    if (genBusyKeys.has(opts.key)) { if (!opts.quiet) showToast("这一项正在生成"); return 0; }
+    markGen(opts.key, true);
+    setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "loading", image: null, error: null }, { status: "loading", image: null, error: null }] }));
+    try {
+      const references = await buildRefPayload(opts.refs);
+      const input: Parameters<typeof api.runGenerate>[0] = {
+        style: STYLE,
+        prompt: opts.prompt,
+        storyContext: opts.storyContext ?? "",
+        negative: NEGATIVE,
+        camera: opts.camera ?? "",
+        scene: opts.scene ?? "",
+        references,
+        count: 2,
+        purpose: opts.purpose,
+        denoise: 0.35,
+        orientation: "portrait",
+      };
+      lastGenInputRef.current[opts.key] = input;
+      const result = await api.runGenerate(input);
+      const slots: Slot[] = result.slots.map((s) => s.ok && s.image
+        ? { status: "ok" as const, image: s.image, error: null }
+        : { status: "fail" as const, image: null, error: s.error ?? "生成失败" });
+      setSlotsByKey((m) => ({ ...m, [opts.key]: slots }));
+      const okImages = slots.filter((s) => s.image).map((s) => s.image!);
+      if (okImages.length > 0) {
+        setLocalImages((m) => ({ ...m, ...Object.fromEntries(okImages.map((i) => [i.id, i])) }));
+        opts.onCandidates(okImages.map((i) => i.id));
+      }
+      void invalidate();
+      if (!opts.quiet) {
+        showToast(okImages.length === 2 ? "已生成2张，选1张锁定" : `生成完成 ${okImages.length}/2，失败的可单独重试`);
+      }
+      return okImages.length;
+    } catch (e) {
+      setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "fail", image: null, error: e instanceof Error ? e.message : "生成失败" }, { status: "fail", image: null, error: "生成失败" }] }));
+      if (!opts.quiet) showToast(e instanceof Error ? e.message : "生成失败");
+      return 0;
+    } finally {
+      markGen(opts.key, false);
+    }
+  }, [genBusyKeys, markGen, buildRefPayload, invalidate, showToast]);
+
+  const retrySlot = useCallback(async (key: string, variation: number, onCandidates: (ids: number[]) => void) => {
+    const input = lastGenInputRef.current[key];
+    if (!input || genBusyKeys.has(key)) return;
+    markGen(key, true);
+    setSlotsByKey((m) => ({ ...m, [key]: (m[key] ?? []).map((s, i) => (i === variation ? { status: "loading" as const, image: null, error: null } : s)) }));
+    try {
+      const { slot } = await api.retrySlot({ ...input, variation });
+      setSlotsByKey((m) => ({
+        ...m,
+        [key]: (m[key] ?? []).map((s, i) => (i === variation
+          ? slot.ok && slot.image
+            ? { status: "ok" as const, image: slot.image, error: null }
+            : { status: "fail" as const, image: null, error: slot.error ?? "生成失败" }
+          : s)),
+      }));
+      if (slot.ok && slot.image) {
+        setLocalImages((m) => ({ ...m, [slot.image!.id]: slot.image! }));
+        onCandidates([slot.image.id]);
+        void invalidate();
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "重试失败");
+    } finally {
+      markGen(key, false);
+    }
+  }, [genBusyKeys, markGen, invalidate, showToast]);
+
+  /* ---------- uploads ---------- */
+  const pickFile = (target: NonNullable<typeof fileTargetRef.current>, multiple = false) => {
+    fileTargetRef.current = target;
+    const input = fileInputRef.current;
+    if (input) {
+      input.multiple = multiple;
+      input.accept = target.kind === "video" ? "video/*" : target.kind === "importProject" ? "application/json,.json" : "image/*";
+      input.click();
+    }
+  };
+
+  // 上传只存图，不识图。空间内生成带不了参考像素时，describeIfNeeded
+  // 才在生成当下临时识图兜底；第一步三视图不再自动生成锁定描述。
+  const uploadImage = useCallback(async (file: File, refType: string, note: string): Promise<{ image: Img }> => {
+    const { dataBase64, width, height } = await fileToJpeg(file);
+    const { image } = await api.uploadReference({ dataBase64, mimeType: "image/jpeg", filename: file.name, width, height, refType, note });
+    setLocalImages((m) => ({ ...m, [image.id]: image }));
+    return { image };
+  }, []);
+
+  const onFiles = async (files: FileList | null) => {
+    const target = fileTargetRef.current;
+    if (!files || files.length === 0 || !target) return;
+    if (!proj && target.kind !== "importProject") return;
+    const list = Array.from(files);
+    setUploading(target.kind);
+    try {
+      if (target.kind === "pets") {
+        const newAssets: Asset[] = [];
+        for (const file of list) {
+          const { image } = await uploadImage(file, "角色三视图参考", "");
+          newAssets.push(mkAsset({ kind: "角色", imageId: image.id }));
+        }
+        patch({ assets: [...proj!.assets, ...newAssets] });
+        showToast(list.length > 1 ? `已添加 ${list.length} 只萌宠，各自一张三视图建卡` : "萌宠三视图参考图已添加");
+      } else if (target.kind === "asset" && target.id) {
+        const asset = proj!.assets.find((a) => a.id === target.id);
+        if (!asset) return;
+        const { image } = await uploadImage(list[0]!, refTypeOf(asset), asset.name);
+        patch({
+          assets: proj!.assets.map((a) => a.id === asset.id ? { ...a, imageId: image.id, reusedFrom: null } : a),
+        });
+        collapseAssetCandidates(asset.id);
+        showToast(asset.kind === "角色" ? "三视图参考图已更新，进图片库" : "已锁定这张图，进图片库");
+      } else if (target.kind === "cover") {
+        const uploaded: Img[] = [];
+        for (const file of list.slice(0, 2)) {
+          const { image } = await uploadImage(file, "封面", "封面回填");
+          uploaded.push(image);
+        }
+        patch({
+          coverCandidates: [...new Set([...uploaded.map((i) => i.id), ...proj!.coverCandidates])],
+          coverImageId: proj!.coverImageId ?? uploaded[0]?.id ?? null,
+        });
+        showToast(uploaded.length > 1 ? "已回填2张封面，选1张设为封面" : "封面已回填，可设为封面");
+      } else if (target.kind === "video" && target.group) {
+        const file = list[0]!;
+        if (file.size > 45 * 1024 * 1024) { showToast("视频超过约45MB，先压缩再上传"); return; }
+        const dataBase64 = await blobToBase64(file);
+        const { image } = await api.uploadVideo({ dataBase64, mimeType: file.type || "video/mp4", filename: file.name, note: `第${target.group}组成片` });
+        setLocalImages((m) => ({ ...m, [image.id]: image }));
+        patch({
+          groupVideos: { ...proj!.groupVideos, [String(target.group)]: image.id },
+          groupStatus: { ...proj!.groupStatus, [String(target.group)]: "已生成" },
+        });
+        showToast(`第${target.group}组成片已回填归档`);
+      } else if (target.kind === "importProject") {
+        const text = await list[0]!.text();
+        const parsed = JSON.parse(text) as { title?: string; project?: unknown };
+        const p = normalizeProject(parsed.project ?? parsed);
+        const title = typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : "导入的萌宠视频";
+        const { id } = await api.createProject({ title, template: "pet", status: "制作中", dataJson: JSON.stringify(p) });
+        void invalidate();
+        openProject(id, title, JSON.stringify(p));
+        showToast("项目导入成功");
+      }
+      void invalidate();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "上传失败");
+    } finally {
+      setUploading(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  /* ---------- asset / shot helpers ---------- */
+  const updateAsset = (id: string, partial: Partial<Asset>) => {
+    if (!proj) return;
+    patch({ assets: proj.assets.map((a) => (a.id === id ? { ...a, ...partial } : a)) });
+  };
+  const updateShot = (id: string, partial: Partial<Shot>) => {
+    if (!proj) return;
+    patch({
+      shots: proj.shots.map((s, i) => {
+        if (s.id !== id) return s;
+        const next = { ...s, ...partial };
+        // 分镜是唯一数据源：改了画面相关字段，已保存的分镜图就可能对不上，
+        // 标待确认；已复制的提示词/任务包靠签名比对自动标过期（见 promptSigs）。
+        const visualChanged = (["action", "expression", "shotSize", "scene"] as const)
+          .some((k) => partial[k] !== undefined && partial[k] !== s[k]);
+        if (visualChanged && shotDoneAt(s, i)) next.needsConfirm = true;
+        return next;
+      }),
+    });
+  };
+
+  /** 把一件宇宙资产的锁定图真复制一份进本项目（空间里新建图片记录，
+   *  不是引用源图，源项目删除不影响本项目）。原图字节整份复制不重压缩，
+   *  过大或格式不支持才转 JPEG。 */
+  const copyUniverseImage = async (uni: UniverseAsset): Promise<Img> => {
+    const res = await fetch(uni.img.url);
+    if (!res.ok) throw new Error("读取源资产图失败");
+    const blob = await res.blob();
+    const refType = uni.kind === "角色" ? "角色三视图参考" : uni.kind === "场景" ? "场景参考" : "道具参考";
+    const note = `复用自 p${uni.projectId} ${uni.code}「${uni.name}」`;
+    let image: Img;
+    if (blob.size <= 11_000_000 && (blob.type.includes("png") || blob.type.includes("jpeg") || blob.type.includes("jpg"))) {
+      const dataBase64 = await blobToBase64(blob);
+      const dims = uni.img.width && uni.img.height
+        ? { width: uni.img.width, height: uni.img.height }
+        : await new Promise<{ width: number; height: number }>((resolve) => {
+            const url = URL.createObjectURL(blob);
+            const im = new Image();
+            im.onload = () => { URL.revokeObjectURL(url); resolve({ width: im.naturalWidth || 1024, height: im.naturalHeight || 1024 }); };
+            im.onerror = () => { URL.revokeObjectURL(url); resolve({ width: 1024, height: 1024 }); };
+            im.src = url;
+          });
+      ({ image } = await api.uploadReference({
+        dataBase64,
+        mimeType: blob.type || uni.img.mimeType || "image/png",
+        filename: uni.img.filename,
+        width: dims.width,
+        height: dims.height,
+        refType,
+        note,
+      }));
+    } else {
+      const file = new File([blob], uni.img.filename, { type: blob.type || "image/jpeg" });
+      const { dataBase64, width, height } = await fileToJpeg(file, 2048);
+      ({ image } = await api.uploadReference({
+        dataBase64, mimeType: "image/jpeg", filename: uni.img.filename, width, height,
+        refType,
+        note,
+      }));
+    }
+    setLocalImages((m) => ({ ...m, [image.id]: image }));
+    return image;
+  };
+
+  interface ReusePlan { target: Asset; code: string; name: string; path: string }
+
+  /** 把已复制的图片填入目标资产卡锁定并记录来源（reusedFrom）。
+   *  从宇宙库选了不同类型的图时，本卡类型随图改（保存目录随之变）。 */
+  const applyReuseToAssets = (assets: Asset[], uni: UniverseAsset, image: Img, plan: ReusePlan): Asset[] => {
+    // 本项目内已选三视图作源时，来源沿用它原本的记录（从宇宙库选的
+    // 仍记源项目，自己上传的仍为 null），不把本项目记成自己的来源。
+    const reusedFrom: ReuseSource | null = uni.key.startsWith("self:") ? (uni.reusedFrom ?? null) : {
+      projectId: uni.projectId,
+      projectTitle: uni.projectTitle,
+      code: uni.code,
+      name: uni.name,
+      kind: uni.kind,
+      sourcePath: uni.sourcePath,
+      sourceImageId: uni.imageId,
+    };
+    return assets.map((a) => (a.id === plan.target.id
+      ? { ...a, kind: uni.kind, name: plan.name, imageId: image.id, reusedFrom }
+      : a));
+  };
+
+  /** 复用落位后统一收尾：更新项目、标脏、尽快持久化、刷新图片库。
+   *  新锁定的复用图还没存入助手电脑，保存按钮待存数随之增加。 */
+  const commitReusedAssets = (assets: Asset[]) => {
+    setProj((p) => {
+      if (!p) return p;
+      const next = { ...p, assets };
+      snapshotRef.current = { ...snapshotRef.current, proj: next };
+      return next;
+    });
+    setSaveState("dirty");
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => void persist(), 300);
+    void invalidate();
+  };
+
+  /** 确认复用一件宇宙资产到某张资产卡：自动匹配提示的「复用这个」，
+   *  或卡上「从宇宙库选」手动挑的一件，都走这里。必须用户在确认框
+   *  点确认才复制锁定；本卡已有锁定图时先说明会替换。保存到助手
+   *  电脑时助手按源路径→本项目目标路径把文件复制进本项目目录。 */
+  const askReuseAsset = (target: Asset, uni: UniverseAsset) => {
+    if (!proj || reuseBusyKey) return;
+    const idx = proj.assets.findIndex((a) => a.id === target.id);
+    const code = assetCode(target, idx);
+    const name = target.name.trim() ? target.name : uni.name;
+    const plan: ReusePlan = {
+      target, code, name,
+      path: projectDir(projectId) + assetRelativePath(uni.kind, code, name),
+    };
+    const replacing = target.imageId !== null;
+    const kindChange = uni.kind !== target.kind;
+    const doReuse = async () => {
+      setReuseBusyKey(uni.key);
+      try {
+        const image = await copyUniverseImage(uni);
+        commitReusedAssets(applyReuseToAssets(snapshotRef.current.proj?.assets ?? proj.assets, uni, image, plan));
+        collapseAssetCandidates(plan.target.id);
+        setUniverseForAssetId(null);
+        setUniversePickedKey(null);
+        showToast(`已复用并复制锁定 ${plan.code}「${plan.name}」${replacing ? "（替换后算待存）" : "（待存+1）"}；到页面最后点「准备并交给助手保存」，助手会把文件复制到 ${plan.path}`);
+      } catch (e) {
+        showToast(e instanceof Error ? `复用失败：${e.message}，再试一次或生成新的` : "复用失败，再试一次或生成新的");
+      } finally {
+        setReuseBusyKey(null);
+      }
+    };
+    const isSelf = uni.key.startsWith("self:");
+    setConfirm({
+      text: isSelf
+        ? `「${uni.name}」第1步已经选好三视图了（${uni.code}），直接把同一张三视图复制填入 ${plan.code}「${plan.name}」资产卡锁定，不用重新生成。${replacing ? "本卡已有锁定图，确认后会被这张替换，替换后算待存、要重新保存到助手电脑。" : ""}`
+        : `复用《${uni.projectTitle}》（p${uni.projectId}）的 ${uni.code} [${uni.kind}]「${uni.name}」到本项目 ${plan.code}「${plan.name}」资产卡？${replacing ? "本卡已有锁定图，确认后会被这张替换，替换后算待存、要重新保存到助手电脑。" : ""}${kindChange ? `这张是${uni.kind}图、和本卡现在的${target.kind}类型不同，填入后本卡类型会改成${uni.kind}。` : ""}确认后把这张锁定图复制一份填入本卡并锁定。保存到助手电脑时按 ${uni.sourcePath} → ${plan.path} 复制成独立副本，不是引用，源项目以后删除不影响本项目。`,
+      confirmLabel: replacing ? "确认替换并复制" : "确认复用并复制",
+      action: () => void doReuse(),
+    });
+  };
+
+  /** 从某张资产卡打开萌宠宇宙库手动选图：默认只显示与本卡同类型的
+   *  旧项目锁定资产，可切换全部/搜索；选一件确认后填入本卡。 */
+  const openUniverseLibrary = (asset: Asset) => {
+    expandAssetCandidates(asset.id);
+    setUniverseForAssetId(asset.id);
+    setUniverseFilter(asset.kind);
+    setUniverseSearch("");
+    setUniversePickedKey(null);
+  };
+
+  /** 第1步从宇宙库选萌宠：勾选的每只角色三视图真复制一份建萌宠卡，
+   *  名字带入、记录来源（源项目/原编号/原路径）。这张卡本身就是后续
+   *  资产步的角色资产卡，已带锁定三视图，不用重新生成。 */
+  const addPetsFromUniverse = async (picked: UniverseAsset[]) => {
+    if (!proj || petUniverseBusy || picked.length === 0) return;
+    setPetUniverseBusy(true);
+    const added: Asset[] = [];
+    let failed = 0;
+    for (const uni of picked) {
+      try {
+        const image = await copyUniverseImage(uni);
+        added.push(mkAsset({
+          kind: "角色",
+          name: uni.name,
+          imageId: image.id,
+          reusedFrom: {
+            projectId: uni.projectId,
+            projectTitle: uni.projectTitle,
+            code: uni.code,
+            name: uni.name,
+            kind: "角色",
+            sourcePath: uni.sourcePath,
+            sourceImageId: uni.imageId,
+          },
+        }));
+      } catch {
+        failed++;
+      }
+    }
+    setPetUniverseBusy(false);
+    if (added.length > 0) {
+      commitReusedAssets([...(snapshotRef.current.proj?.assets ?? proj.assets), ...added]);
+      setPetUniverseOpen(false);
+      setPetUniversePicked([]);
+      showToast(failed > 0
+        ? `已从宇宙库添加 ${added.length} 只萌宠，${failed} 只复制失败可再试`
+        : `已从宇宙库添加 ${added.length} 只萌宠，三视图已复制进来，资产步直接用同一张不用重新生成`);
+    } else {
+      showToast("从宇宙库复制失败，再试一次或自己上传三视图");
+    }
+  };
+
+  /** 用户对某卡的可复用提示说「不用，生成新的」：记下不再提示这些候选。 */
+  const dismissReuseFor = (asset: Asset, matches: ReuseMatch[]) => {
+    updateAsset(asset.id, {
+      reuseDismissed: [...new Set([...(asset.reuseDismissed ?? []), ...matches.map((m) => m.uni.key)])],
+    });
+    showToast("好，这项生成新的；以后想复用可点这张卡上的「从宇宙库选」手动选图");
+  };
+
+  const lockedRefsForShot = useCallback((shot: Shot): Array<{ img: Img; refType: string; note: string; label: string; code: string; path: string }> => {
+    if (!proj) return [];
+    const refs: Array<{ img: Img; refType: string; note: string; label: string; code: string; path: string }> = [];
+    proj.assets.forEach((a, ai) => {
+      if (a.kind !== "角色" || !a.imageId) return;
+      const code = assetCode(a, ai);
+      const img = imgOf(a.imageId);
+      if (img) refs.push({
+        img, refType: "角色三视图参考",
+        note: `${a.name || "萌宠"}三视图合图（同一只萌宠的正面/侧面/背面多个角度），形象严格照此图`,
+        label: `${a.name || "萌宠"}·三视图`, code,
+        path: `${projectDir(projectId)}assets/characters/${code}-character-threeview.${extOfImg(img)}`,
+      });
+    });
+    const scenes = proj.assets.map((a, ai) => ({ a, ai })).filter(({ a }) => a.kind === "场景" && a.imageId);
+    const matched = scenes.filter(({ a }) => a.name && shot.scene && (shot.scene.includes(a.name) || a.name.includes(shot.scene)));
+    for (const { a, ai } of matched.length > 0 ? matched : scenes.length === 1 ? scenes : []) {
+      const img = imgOf(a.imageId);
+      const code = assetCode(a, ai);
+      if (img) refs.push({
+        img, refType: "场景参考", note: `${a.name}，场景布局严格照此图`, label: `场景·${a.name}`, code,
+        path: `${projectDir(projectId)}assets/scenes/${code}-scene-${slugAscii(a.name) || "scene"}.${extOfImg(img)}`,
+      });
+    }
+    proj.assets.forEach((a, ai) => {
+      if (a.kind !== "道具" || !a.imageId) return;
+      const img = imgOf(a.imageId);
+      const code = assetCode(a, ai);
+      if (img) refs.push({
+        img, refType: "道具参考", note: `${a.name}，道具严格照此图`, label: `道具·${a.name}`, code,
+        path: `${projectDir(projectId)}assets/props/${code}-prop-${slugAscii(a.name) || "prop"}.${extOfImg(img)}`,
+      });
+    });
+    return refs;
+  }, [proj, imgOf, projectId]);
+
+  /* 新建资产/镜头自动分配稳定编号（A01…/K01…），落盘命名全程一致 */
+  useEffect(() => {
+    if (!proj) return;
+    const nextCode = (codes: Array<string | undefined>, prefix: string) => {
+      let max = 0;
+      for (const c of codes) {
+        const n = c?.startsWith(prefix) ? Number(c.slice(1)) : NaN;
+        if (Number.isFinite(n)) max = Math.max(max, n);
+      }
+      return () => `${prefix}${String(++max).padStart(2, "0")}`;
+    };
+    if (proj.assets.some((a) => !a.code) || proj.shots.some((s) => !s.code)) {
+      const nextA = nextCode(proj.assets.map((a) => a.code), "A");
+      const nextK = nextCode(proj.shots.map((s) => s.code), "K");
+      patch({
+        assets: proj.assets.map((a) => (a.code ? a : { ...a, code: nextA() })),
+        shots: proj.shots.map((s) => (s.code ? s : { ...s, code: nextK() })),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proj?.assets, proj?.shots]);
+
+  const assetEntries = useCallback((): MaterialEntry[] => {
+    if (!proj) return [];
+    const entries: MaterialEntry[] = [];
+    proj.assets.forEach((a, ai) => {
+      const code = assetCode(a, ai);
+      const img = imgOf(a.imageId);
+      if (!img) return;
+      const relativePath = assetRelativePath(a.kind, code, a.name);
+      entries.push({
+        code, name: a.name, kind: a.kind, note: "", img, relativePath,
+        fullPath: projectDir(projectId) + relativePath,
+        reusedFrom: a.reusedFrom ?? null,
+      });
+    });
+    return entries;
+  }, [proj, imgOf, projectId]);
+
+  const keyframeEntries = useCallback((): MaterialEntry[] => {
+    if (!proj) return [];
+    const entries: MaterialEntry[] = [];
+    proj.shots.forEach((s, i) => {
+      const img = imgOf(s.keyframeImageId);
+      if (!img) return;
+      const code = shotCode(s, i);
+      const relativePath = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.${extOfImg(img)}`;
+      entries.push({ code, name: `镜${i + 1}`, kind: "分镜图", note: s.action, img, relativePath, fullPath: projectDir(projectId) + relativePath });
+    });
+    const cover = imgOf(proj.coverImageId);
+    if (cover) {
+      const relativePath = `cover/cover.${extOfImg(cover)}`;
+      entries.push({ code: "COVER", name: "封面", kind: "封面", note: "", img: cover, relativePath, fullPath: projectDir(projectId) + relativePath });
+    }
+    return entries;
+  }, [proj, imgOf, projectId]);
+
+  const keyframePathOf = useCallback((shot: Shot, index: number): string => {
+    const img = imgOf(shot.keyframeImageId);
+    const ext = img ? extOfImg(img) : "png";
+    return `${projectDir(projectId)}keyframes/${shotCode(shot, index)}-shot${String(index + 1).padStart(2, "0")}.${ext}`;
+  }, [imgOf, projectId]);
+
+  const buildManifest = useCallback(() => {
+    const strip = (e: MaterialEntry) => ({
+      code: e.code, name: e.name, kind: e.kind, note: e.note, imageId: e.img.id,
+      relativePath: e.relativePath, fullPath: e.fullPath,
+      reusedFrom: e.reusedFrom ?? null,
+      copyFrom: e.reusedFrom ? e.reusedFrom.sourcePath : null,
+    });
+    const assets = assetEntries();
+    const keyframes = keyframeEntries();
+    // 分镜图由助手直接保存到助手电脑目录，空间里通常没有图；清单按每镜
+    // 列出目标路径与是否已保存（以 keyframes/ 自动检测为准），旧版回填的图才带 imageId。
+    const keyframeList = (proj?.shots ?? []).map((shot, i) => {
+      const code = shotCode(shot, i);
+      const relativePath = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.png`;
+      return {
+        code, name: `镜${i + 1}`, kind: "分镜图", note: [shot.action, shot.expression.trim() ? `神态：${shot.expression.trim()}` : ""].filter(Boolean).join("；"),
+        imageId: shot.keyframeImageId, saved: shotDoneAt(shot, i),
+        relativePath, fullPath: projectDir(projectId) + relativePath,
+      };
+    });
+    const coverEntry = keyframes.find((e) => e.code === "COVER");
+    const groups = groupShots(proj?.shots ?? []);
+    const videoList = groups.map((g) => {
+      const imageId = proj?.groupVideos[String(g.group)] ?? null;
+      const relativePath = `videos/group${String(g.group).padStart(2, "0")}.mp4`;
+      return { group: g.group, imageId, saved: Boolean(imageId), relativePath, fullPath: projectDir(projectId) + relativePath };
+    });
+    const manifestJson = JSON.stringify({
+      project: { id: projectId, shortId: `p${projectId ?? 0}`, title: projectTitle, directory: projectDir(projectId) },
+      generatedAt: new Date().toISOString(),
+      assets: assets.map(strip),
+      keyframes: keyframeList,
+      cover: coverEntry ? strip(coverEntry) : null,
+      videos: videoList,
+    }, null, 2);
+    const manifestText = [
+      `《${projectTitle}》素材清单`,
+      `项目目录：${projectDir(projectId)}`,
+      "",
+      "资产锁定图：",
+      ...assets.map((e) => e.reusedFrom
+        ? `${e.code} [${e.kind}] ${e.name || "未命名"} → ${e.fullPath}\n    复用自《${e.reusedFrom.projectTitle}》（p${e.reusedFrom.projectId}）${e.reusedFrom.code}「${e.reusedFrom.name}」，复制：${e.reusedFrom.sourcePath} → ${e.fullPath}（独立副本，不是引用）`
+        : `${e.code} [${e.kind}] ${e.name || "未命名"} → ${e.fullPath}`),
+      "",
+      "分镜图（助手选定后直接保存到下面路径，不上传回工作台）：",
+      ...keyframeList.map((e) => `${e.code} ${e.name} → ${e.fullPath}（${e.saved ? "已保存" : "待生成"}）${e.note ? `\n    画面：${e.note}` : ""}`),
+      "",
+      coverEntry
+        ? `COVER 封面 → ${coverEntry.fullPath}`
+        : `COVER 封面 → ${projectDir(projectId)}cover/cover.png（未选定）`,
+      "",
+      "每组成片视频（回传工作台后纳入整包）：",
+      ...(videoList.length > 0
+        ? videoList.map((v) => `第${v.group}组 → ${v.fullPath}（${v.saved ? "已回传" : "未回传"}）`)
+        : ["（还没有分镜分组）"]),
+      "",
+    ].join("\n");
+    return { manifestJson, manifestText };
+  }, [assetEntries, keyframeEntries, proj, projectId, projectTitle, shotDoneAt]);
+
+  /* 逐张已存状态：服务端按 confirmSavedToDisk 回写的 savedPaths 逐张
+   * 快照（编号/路径/imageId）。待存 = 当前锁定资产里没有匹配快照的
+   * ——没存过、存后换图/重新锁定/复用复制进来、改名改路径都算待存。
+   * 按钮括号里显示待存张数，全部存好按钮变灰。 */
+  const [diskSaved, setDiskSaved] = useState<{ projectId: number; assets: SavedAssetSnap[] } | null>(null);
+  const refreshDiskSaved = useCallback(async (id: number) => {
+    const st = await api.getSaveStatus({ projectId: id }).catch(() => null);
+    if (st) {
+      // 状态没变就不 setState：保存轮询每 3 秒查一次，无变化时不触发
+      // 整页重渲染，页面停留在原地、滚动与展开状态不动。
+      setDiskSaved((prev) => (
+        prev?.projectId === id && JSON.stringify(prev.assets) === JSON.stringify(st.savedAssets)
+          ? prev
+          : { projectId: id, assets: st.savedAssets }
+      ));
+    }
+    return st;
+  }, []);
+  useEffect(() => {
+    if (projectId) void refreshDiskSaved(projectId);
+    else setDiskSaved(null);
+  }, [projectId, proj?.step, refreshDiskSaved]);
+
+  /* 分镜图自动检测（快速版）：进入分镜图/视频/发布步自动核对
+   * keyframes/ 目录。界面先秒显上次检测结果（计数/折叠/复制都不
+   * 等检测），后台只查未保存的镜、1.2 秒轮询回写、完成即停；
+   * 全部已保存时服务端直接回结果不启动任务。手动「重新检测」
+   * 才全量核对（含文件被删感知）。 */
+  const runKeyframeCheck = useCallback(async (id: number, force = false) => {
+    // 同一项目已有一轮在飞就不叠加第二轮（进出步、重挂载都不会刷）。
+    if (kfCheckInFlightRef.current === id && !force) return;
+    const run = ++kfCheckRunRef.current;
+    kfCheckInFlightRef.current = id;
+    const stillCurrent = () => kfCheckRunRef.current === run
+      && snapshotRef.current.id === id
+      && (snapshotRef.current.proj?.step ?? 0) >= 6;
+    const applyResult = (status: string, presentCodes: string[] | null, detail: string) => {
+      setKfCheck((prev) => {
+        const present = presentCodes ? new Set(presentCodes) : (prev?.projectId === id ? prev.present : null);
+        // 结果没变不 setState，避免无意义重渲染打断复制/滚动。
+        if (prev?.projectId === id && prev.status === status && prev.detail === detail
+          && [...(prev.present ?? [])].sort().join(",") === [...(present ?? [])].sort().join(",")) {
+          return prev;
+        }
+        return { projectId: id, status, present, detail };
+      });
+    };
+    try {
+      setKfCheck((prev) => (prev?.projectId === id && prev.status === "checking"
+        ? prev
+        : {
+            projectId: id, status: "checking",
+            present: prev?.projectId === id ? prev.present : null,
+            detail: "正在检测已保存的分镜图…",
+          }));
+      const req = await api.requestKeyframeCheck({ projectId: id, force }).catch(() => null);
+      if (!stillCurrent()) return;
+      // 全部已保存：服务端直接回上次结果、不启动任务，秒显计数。
+      if (req && !req.spawned && req.status === "done") {
+        applyResult("done", req.presentCodes, req.detail);
+        return;
+      }
+      if (req && !req.spawned && req.status === "failed") {
+        applyResult("failed", req.checkedAt ? req.presentCodes : null, req.detail);
+        return;
+      }
+      // 秒显上次检测结果：响应里带上次 presentCodes，先按它显示
+      // 计数与折叠，后台检测只查未保存的镜、回来再更新，不阻塞复制。
+      if (req?.checkedAt) applyResult("checking", req.presentCodes, req.detail);
+      // 1.2 秒轮询到 done/failed 立刻停；离开项目/退回第6步前也停。
+      for (let i = 0; i < 90; i++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!stillCurrent()) return;
+        const st = await api.getKeyframeCheck({ projectId: id }).catch(() => null);
+        if (!stillCurrent()) return;
+        if (st && st.status !== "checking" && st.status !== "idle") {
+          applyResult(st.status, st.checkedAt ? st.presentCodes : null, st.detail);
+          return;
+        }
+      }
+      if (stillCurrent()) {
+        setKfCheck((prev) => prev?.projectId === id
+          ? { ...prev, status: "failed", detail: "检测超时，点「重新检测」再试" }
+          : prev);
+      }
+    } finally {
+      if (kfCheckRunRef.current === run) kfCheckInFlightRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    const step = proj?.step;
+    if (step !== undefined && step !== 7) kfScrollRef.current = "";
+    if (step !== undefined && step < 7) {
+      // 退回第6步及之前：停掉在飞的检测轮询，下次进入再发一次。
+      kfCheckEntryRef.current = "";
+      kfCheckRunRef.current++;
+      kfCheckInFlightRef.current = null;
+      return;
+    }
+    // 每进入分镜图/视频/发布步只发一次检测：key 只含项目+步号，
+    // state 重拉、镜头数变化、组件重渲染都不会重复触发（以前 key
+    // 带镜头数且回写失效整份 state，重进又检测、反复刷新）。
+    if (!projectId || !proj || step === undefined || step < 7 || proj.shots.length === 0 || view !== "wizard") return;
+    const key = `${projectId}:${step}`;
+    if (kfCheckEntryRef.current === key) return;
+    kfCheckEntryRef.current = key;
+    void runKeyframeCheck(projectId);
+  }, [projectId, proj?.step, proj?.shots.length, view, runKeyframeCheck]);
+  /* 检测完成后自动滚到第一张未保存的镜，不用滑过已折叠的。 */
+  useEffect(() => {
+    if (!proj || proj.step !== 7 || !projectId) return;
+    if (!kfCheck || kfCheck.projectId !== projectId || !kfCheck.present) return;
+    if (kfCheck.status !== "done") return;
+    // 用户已经滚下去在看/复制提示词时绝不抢滚动位置；只有刚进入
+    // 还停在顶部时才滚到第一张未保存的镜。
+    const scroller = document.getElementById("space-scroll");
+    if (scroller && scroller.scrollTop > 500) return;
+    const idx = proj.shots.findIndex((s, i) => !shotDoneAt(s, i));
+    if (idx <= 0) return;
+    const key = `${projectId}:${[...kfCheck.present].sort().join(",")}:${idx}`;
+    if (kfScrollRef.current === key) return;
+    kfScrollRef.current = key;
+    const shot = proj.shots[idx];
+    if (!shot) return;
+    const t = setTimeout(() => {
+      document.getElementById(`kf-shot-${shot.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [kfCheck, proj, projectId, shotDoneAt]);
+  const diskSavedLoaded = Boolean(projectId && diskSaved?.projectId === projectId);
+  const isEntrySaved = useCallback((e: MaterialEntry): boolean => {
+    if (!diskSavedLoaded) return false;
+    const stem = (p: string) => p.replace(/\.[A-Za-z0-9]+$/, "");
+    return (diskSaved?.assets ?? []).some(
+      (s) => s.code === e.code && s.imageId === e.img.id && stem(s.relativePath) === stem(e.relativePath),
+    );
+  }, [diskSaved, diskSavedLoaded]);
+  const pendingAssetEntries = useCallback(
+    () => assetEntries().filter((e) => !isEntrySaved(e)),
+    [assetEntries, isEntrySaved],
+  );
+
+  /* 存图到助手电脑（快速通道 + 后台增量）：
+   * 正常路径手机不上传任何图片——原图本就在助手电脑的空间 blobs
+   * 目录里，requestAssistantSave 让助手一条脚本 4 线程并行转 PNG
+   * 落盘校验（旧通道手机转 PNG 分 200k 片顺序上传、助手再逐片
+   * 拉 base64，10 张图约 150+77 次往返，是慢的根源）。
+   * 资产一锁定（第5步起有待存）就后台自动存，保存按钮只补剩余
+   * 待存；已存的按快照校验不重复交。直存失败的那几张才走兜底：
+   * 手机把 WebP/JPEG 原图（不转 PNG）600k 大分片、4 张并行上传，
+   * 助手大分片拉取转 PNG 落盘，单张失败只重试那张不整批重来。
+   * 进度逐张显示（等待/上传中/落盘中/已存/失败）+ 总进度条，
+   * 状态只靠轮询 getSaveStatus 局部更新，不整页刷新、不阻塞操作。 */
+  type SaveItemStatus = "等待" | "上传中" | "落盘中" | "已存" | "失败";
+  interface SaveProgressItem { code: string; name: string; status: SaveItemStatus; note?: string }
+  const [savingDisk, setSavingDisk] = useState<{ which: string; done: number; total: number; phase: string } | null>(null);
+  const [saveProgress, setSaveProgress] = useState<{ phase: string; items: SaveProgressItem[] } | null>(null);
+  const saveInFlightRef = useRef(false);
+  const saveQueuedRef = useRef(false);
+  const autoSaveAttemptedRef = useRef<Set<string>>(new Set());
+  const pendingEntriesRef = useRef<MaterialEntry[]>([]);
+  useEffect(() => { pendingEntriesRef.current = pendingAssetEntries(); });
+
+  const saveToDisk = async (which: "assets" | "keyframes" | "all", opts?: { auto?: boolean }) => {
+    const pid = projectId;
+    if (!pid) return;
+    if (saveInFlightRef.current) { saveQueuedRef.current = true; return; }
+    const firstEntries = which === "assets" ? pendingAssetEntries()
+      : which === "keyframes" ? keyframeEntries()
+      : [...pendingAssetEntries(), ...keyframeEntries()];
+    if (firstEntries.length === 0) {
+      if (!opts?.auto) {
+        showToast(which === "assets" && assetEntries().length > 0
+          ? "资产已全部存入助手电脑，不用再存" : "还没有锁定的图片可保存");
+      }
+      return;
+    }
+    saveInFlightRef.current = true;
+    const items: SaveProgressItem[] = [];
+    const syncProgress = (phase: string) => {
+      const done = items.filter((i) => i.status === "已存").length;
+      setSaveProgress({ phase, items: items.map((i) => ({ ...i })) });
+      setSavingDisk({ which, done, total: items.length, phase });
+    };
+    const setItem = (code: string, status: SaveItemStatus, note?: string) => {
+      const it = items.find((i) => i.code === code);
+      if (it) { it.status = status; it.note = note; }
+    };
+    const stem = (p: string) => p.replace(/\.[A-Za-z0-9]+$/, "");
+    const savedIn = (e: MaterialEntry, saved: SavedAssetSnap[]) => saved.some(
+      (s) => s.code === e.code && s.imageId === e.img.id && stem(s.relativePath) === stem(e.relativePath),
+    );
+    /* 等助手落盘确认：1.5 秒轮询，逐张把已确认的标已存（待存计数
+     * 随之递减）；全部确认/明确失败/超时就返回，不整页刷新。 */
+    const waitBatch = async (batch: MaterialEntry[]) => {
+      for (let i = 0; i < 100; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (snapshotRef.current.id !== pid) return { remaining: batch, detail: "", left: true };
+        const st = await refreshDiskSaved(pid);
+        if (!st) continue;
+        for (const e of batch) if (savedIn(e, st.savedAssets)) setItem(e.code, "已存");
+        syncProgress("助手落盘中");
+        const remaining = batch.filter((e) => !savedIn(e, st.savedAssets));
+        if (remaining.length === 0) return { remaining, detail: st.detail, left: false };
+        if (st.status === "failed" || st.status === "prepared" || st.status === "done") {
+          return { remaining, detail: st.detail, left: false };
+        }
+      }
+      const st = await refreshDiskSaved(pid);
+      const remaining = st ? batch.filter((e) => !savedIn(e, st.savedAssets)) : batch;
+      return { remaining, detail: "助手落盘超时", left: false };
+    };
+    /* 兜底上传：原图 WebP/JPEG 直接传（不转 PNG，体积小一个量级），
+     * 只有大 PNG 才在手机上转 WebP 高质量；600k 大分片、4 张并行。 */
+    const uploadFallback = async (batch: MaterialEntry[]): Promise<MaterialEntry[]> => {
+      const okEntries: MaterialEntry[] = [];
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < batch.length) {
+          const e = batch[cursor++];
+          if (!e) return;
+          try {
+            setItem(e.code, "上传中", "读取原图"); syncProgress("上传补齐中");
+            const res = await fetch(e.img.url);
+            if (!res.ok) throw new Error(`读取 ${e.code} 图片失败`);
+            let blob = await res.blob();
+            let mime: "image/png" | "image/webp" | "image/jpeg" =
+              blob.type.includes("webp") ? "image/webp"
+              : blob.type.includes("jpeg") || blob.type.includes("jpg") ? "image/jpeg" : "image/png";
+            if (mime === "image/png" && blob.size > 900_000) {
+              const url = URL.createObjectURL(blob);
+              try {
+                const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                  const i = new Image();
+                  i.onload = () => resolve(i);
+                  i.onerror = () => reject(new Error("图片读取失败"));
+                  i.src = url;
+                });
+                const canvas = document.createElement("canvas");
+                canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+                const c2d = canvas.getContext("2d");
+                if (!c2d) throw new Error("图片处理失败");
+                c2d.fillStyle = "#ffffff";
+                c2d.fillRect(0, 0, canvas.width, canvas.height);
+                c2d.drawImage(img, 0, 0);
+                const webp = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.92));
+                if (webp && webp.type.includes("webp") && webp.size < blob.size) {
+                  blob = webp; mime = "image/webp";
+                }
+              } finally { URL.revokeObjectURL(url); }
+            }
+            const dataBase64 = await blobToBase64(blob);
+            const CHUNK = 600_000;
+            const chunks = Math.max(1, Math.ceil(dataBase64.length / CHUNK));
+            for (let ci = 0; ci < chunks; ci++) {
+              setItem(e.code, "上传中", `${ci + 1}/${chunks} 片`); syncProgress("上传补齐中");
+              let lastError: unknown = null;
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  await api.uploadMaterialChunk({
+                    projectId: pid, code: e.code, relativePath: e.relativePath,
+                    chunkIndex: ci, isLast: ci === chunks - 1, mimeType: mime,
+                    dataBase64: dataBase64.slice(ci * CHUNK, (ci + 1) * CHUNK),
+                  });
+                  lastError = null; break;
+                } catch (err) {
+                  lastError = err;
+                  if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+                }
+              }
+              if (lastError) throw lastError;
+            }
+            setItem(e.code, "落盘中"); syncProgress("上传补齐中");
+            okEntries.push(e);
+          } catch (err) {
+            setItem(e.code, "失败", err instanceof Error ? err.message : "上传失败");
+            syncProgress("上传补齐中");
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      return okEntries;
+    };
+    const runBatch = async (batch: MaterialEntry[]): Promise<boolean> => {
+      for (const e of batch) {
+        if (!items.some((i) => i.code === e.code)) {
+          items.push({ code: e.code, name: e.name || e.code, status: "等待" });
+        } else setItem(e.code, "等待");
+      }
+      // 先把项目数据落库，服务端 buildMaterials 才看得到新锁定的图。
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      await persist();
+      for (const e of batch) setItem(e.code, "落盘中");
+      syncProgress("助手落盘中");
+      let remaining = batch;
+      let detail = "";
+      const req = await api.requestAssistantSave({
+        projectId: pid, which, codes: batch.map((e) => e.code), mode: "direct",
+      }).catch((err: unknown) => {
+        detail = err instanceof Error ? err.message : "启动助手任务失败";
+        return null;
+      });
+      if (req && req.total === 0) {
+        for (const e of batch) setItem(e.code, "已存");
+        syncProgress("已全部存入");
+        return true;
+      }
+      if (req?.spawned) {
+        const waited = await waitBatch(batch);
+        if (waited.left) return false;
+        remaining = waited.remaining;
+        detail = waited.detail;
+        if (remaining.length === 0) { syncProgress("已全部存入"); return true; }
+      }
+      // 直存没成的只补这几张：上传原图后走兜底通道，不整批重来。
+      const uploaded = await uploadFallback(remaining);
+      if (uploaded.length === 0) {
+        for (const e of remaining) if (items.find((i) => i.code === e.code)?.status !== "失败") setItem(e.code, "失败", detail || "落盘失败");
+        syncProgress("保存未完成");
+        return false;
+      }
+      const req2 = await api.requestAssistantSave({
+        projectId: pid, which, codes: uploaded.map((e) => e.code), mode: "upload",
+      }).catch(() => null);
+      if (!req2?.spawned) {
+        for (const e of uploaded) setItem(e.code, "失败", "助手任务没启动起来");
+        syncProgress("保存未完成");
+        return false;
+      }
+      const waited2 = await waitBatch(uploaded);
+      if (waited2.left) return false;
+      if (waited2.remaining.length === 0 && uploaded.length === remaining.length) {
+        syncProgress("已全部存入");
+        return true;
+      }
+      for (const e of waited2.remaining) setItem(e.code, "失败", waited2.detail || detail || "落盘失败");
+      syncProgress("保存未完成");
+      return false;
+    };
+    try {
+      let batch = firstEntries;
+      let allOk = true;
+      // 一批存完若期间又锁定了新资产，接着存下一批（后台增量衔接），
+      // 最多连存 6 批防异常循环；失败就停，已存的不重复交。
+      for (let round = 0; round < 6; round++) {
+        const ok = await runBatch(batch);
+        if (!ok) { allOk = false; break; }
+        if (snapshotRef.current.id !== pid) break;
+        await refreshDiskSaved(pid);
+        const next = pendingEntriesRef.current.filter(
+          (e) => !items.some((i) => i.code === e.code && i.status === "已存"),
+        );
+        if (next.length === 0) break;
+        batch = next;
+      }
+      const doneCount = items.filter((i) => i.status === "已存").length;
+      if (allOk) {
+        showToast(opts?.auto
+          ? `已后台存入助手电脑 ${doneCount} 张`
+          : `已保存并校验 ${doneCount} 张到 ${projectDir(pid)}`);
+      } else if (snapshotRef.current.id === pid) {
+        showToast(doneCount > 0
+          ? `已存好 ${doneCount}/${items.length} 张，剩下的再点一次只补待存的，或导出资产包`
+          : "这次没存上，再点一次试试，或导出资产包");
+      }
+    } finally {
+      saveInFlightRef.current = false;
+      setSavingDisk(null);
+      if (saveQueuedRef.current) {
+        saveQueuedRef.current = false;
+        if (snapshotRef.current.id === pid && pendingEntriesRef.current.length > 0) {
+          void saveToDiskRef.current("assets", { auto: true });
+        }
+      }
+    }
+  };
+  const saveToDiskRef = useRef(saveToDisk);
+  saveToDiskRef.current = saveToDisk;
+
+  /* 后台增量存：进入资产步（第5步）起，只要有待存资产，停 3 秒
+   * （等连锁几张一起交）就自动后台存，不等点保存按钮；同一批
+   * 待存签名只自动试一次，失败不反复刷任务，手动点按钮可重试。 */
+  useEffect(() => {
+    if (view !== "wizard" || !projectId || !proj || proj.step < 5 || !diskSavedLoaded) return;
+    const pending = pendingAssetEntries();
+    if (pending.length === 0) return;
+    const sig = `${projectId}:${pending.map((e) => `${e.code}:${e.img.id}`).sort().join(",")}`;
+    if (autoSaveAttemptedRef.current.has(sig)) return;
+    const t = setTimeout(() => {
+      autoSaveAttemptedRef.current.add(sig);
+      void saveToDiskRef.current("assets", { auto: true });
+    }, 3000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, projectId, proj?.step, proj?.assets, diskSaved, diskSavedLoaded]);
+
+  /** 删除项目：二次确认后执行。空间内数据与独占素材由服务端删，助手电脑
+   *  素材目录 p<项目ID>/ 由助手任务递归删除，删完回写后这里轮询确认，
+   *  回写前不报目录已删。 */
+  const askDeleteProject = useCallback((row: { id: number; title: string }) => {
+    const dir = projectDir(row.id);
+    const doDelete = async () => {
+      showToast(`正在删除《${row.title}》…`);
+      try {
+        const res = await api.deleteProject({ id: row.id, confirmed: true });
+        if (projectId === row.id) { setProj(null); setProjectId(null); setProjectTitle(""); }
+        void invalidate();
+        showToast(res.detail);
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const st = await api.getSaveStatus({ projectId: row.id }).catch(() => null);
+          if (!st) continue;
+          if (st.status === "deleted") {
+            showToast(st.detail || `项目和素材目录已全部删除（${res.directory}）`);
+            return;
+          }
+          if (st.status === "delete-failed") {
+            showToast(`项目已删，但素材目录没删掉：${st.detail || "未知原因"}。回聊天让助手手动递归删除 ${res.directory}`);
+            return;
+          }
+        }
+        showToast(`项目已删，素材目录删除还没确认；回聊天让助手核对 ${res.directory} 是否已删`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "删除失败，再点一次试试");
+      }
+    };
+    setConfirm({
+      text: `删除项目《${row.title}》？项目步骤数据、空间里这个项目的图片/视频素材都会删掉，助手电脑上的素材目录 ${dir}（资产图、分镜图、成片等全部文件）也会递归删除。删了恢复不了。`,
+      confirmLabel: "继续删除",
+      action: () => setConfirm({
+        text: `再确认一次：真的删除《${row.title}》，并递归删除整个素材目录 ${dir}？点了「确认删除」就立刻执行，无法撤销。`,
+        confirmLabel: "确认删除",
+        action: () => void doDelete(),
+      }),
+    });
+  }, [projectId, invalidate, showToast]);
+
+  const exportMaterialZip = useCallback(async (which: "assets" | "keyframes") => {
+    const entries = which === "assets" ? assetEntries() : keyframeEntries();
+    if (entries.length === 0) { showToast("还没有锁定的图片可导出"); return; }
+    const enc = new TextEncoder();
+    const files: Array<{ name: string; bytes: Uint8Array }> = [];
+    for (const e of entries) {
+      try {
+        const res = await fetch(e.img.url);
+        if (res.ok) files.push({ name: e.relativePath, bytes: await blobToPngBytes(await res.blob()) });
+      } catch { /* skip */ }
+    }
+    const { manifestJson, manifestText } = buildManifest();
+    files.push({ name: "manifest.json", bytes: enc.encode(manifestJson) });
+    files.push({ name: "素材清单.txt", bytes: enc.encode(manifestText) });
+    showToast(await shareOrDownload(buildZip(files), `${projectTitle || "萌宠视频"}-${which === "assets" ? "资产包" : "分镜图包"}.zip`));
+  }, [assetEntries, keyframeEntries, buildManifest, projectTitle, showToast]);
+
+  /** 资产图生成：画面只画这一项本身（干净分离），但生图必须带剧本+
+   *  成片想象稿的故事上下文——资产卡没有锁定特征描述，这项资产在剧情里是
+   *  什么形态/尺度/材质/用法，全靠上下文判断（剧情要真校车就生成
+   *  真校车，不生成汽车小模型）。单项、一键全部、重新生成都走这里，
+   *  上下文每次按当前剧本/想象稿现拼。enhanceText 是用户增强词原文、
+   *  enhancedFragment 是 AI 融合后的英文片段：拼进提示词且优先执行，
+   *  但不破坏干净分离；生成记录写回资产卡 enhanceLog。 */
+  const generateAsset = (asset: Asset, opts?: { quiet?: boolean; enhanceText?: string; enhancedFragment?: string }): Promise<number> => {
+    const purpose: Purpose = asset.kind === "角色" ? "asset-character" : asset.kind === "场景" ? "asset-scene" : "asset-prop";
+    const key = `asset:${asset.id}`;
+    // 角色重新生成三视图时带它自己已有的三视图合图作参考；场景/道具不带任何参考图，避免串入角色，样子由故事上下文定。
+    const ownImg = asset.kind === "角色" ? imgOf(asset.imageId) : null;
+    const refs = ownImg ? [{ img: ownImg, refType: "角色三视图参考", note: "同一只萌宠的三视图合图，形象严格照此图" }] : [];
+    const prompt = asset.kind === "角色"
+      ? ownImg
+        ? `A three-view character reference sheet of the SAME pet as the reference image: the same single pet shown from front, side and back in one image, full body each view, identical to the reference.`
+        : `A three-view character reference sheet of the pet character "${asset.name || "the pet"}" from the story in the context below: the SAME single pet shown from front, side and back in one image, full body each view. Species, age and look must fit who this character is in the story.`
+      : asset.kind === "场景"
+        ? `The empty location "${asset.name}" exactly as this story needs it (see story context below): wide vertical establishing shot of the empty space, nobody in it. Layout, furniture, props that belong to the place, light and time of day must match how the script and the finished-film vision use this location.`
+        : `The single prop "${asset.name}" exactly as this story needs it (see story context below): centered, the whole object clearly visible. Its form, size, scale and material must match its role in the story.`;
+    const enhanceSection = opts?.enhanceText?.trim()
+      ? ` USER ENHANCEMENT (the user was not satisfied with previous results and explicitly asked for this — follow it precisely and make the change clearly visible): ${opts.enhancedFragment?.trim() || opts.enhanceText.trim()} (user's original words: "${opts.enhanceText.trim()}"). This enhancement changes look/details only; the isolation rule above still applies absolutely${asset.kind === "场景" ? " — the scene stays EMPTY, no cat/animal/person may appear because of the enhancement" : asset.kind === "角色" ? " — still one single pet in a front/side/back three-view sheet" : " — still only this single prop on a clean background"}.`
+      : "";
+    return generate2({
+      key, purpose, prompt: prompt + enhanceSection, refs, quiet: opts?.quiet,
+      storyContext: proj ? assetStoryContext(proj, asset) : "",
+      onCandidates: (ids) => {
+        setProj((p) => {
+          if (!p) return p;
+          const next = { ...p, assets: p.assets.map((a) => a.id === asset.id ? {
+            ...a,
+            candidates: [...new Set([...ids, ...a.candidates])],
+            enhanceLog: opts?.enhanceText?.trim()
+              ? [{ text: opts.enhanceText.trim(), enhanced: opts.enhancedFragment?.trim() || "", at: Date.now(), imageIds: ids }, ...(a.enhanceLog ?? [])].slice(0, 10)
+              : a.enhanceLog,
+          } : a) };
+          snapshotRef.current = { ...snapshotRef.current, proj: next };
+          return next;
+        });
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => void persist(), 900);
+      },
+    });
+  };
+
+  /** 一键生成全部待生成资产：同时 BATCH_CONCURRENCY 项（实测最大并发的 80%），
+   *  其余按资产顺序排队，空位出来自动进入下一轮；已锁定/已有候选的跳过。
+   *  优先复用：待生成项里有可复用旧资产的，先提醒用户选择，不直接生成新的。 */
+  const generateAllAssets = async (skipReuseCheck = false) => {
+    if (!proj || batchGen) return;
+    const targets = proj.assets.filter((a) => !a.imageId && a.candidates.length === 0);
+    if (targets.length === 0) {
+      showToast("没有待生成的资产：已锁定的不用生成，已有候选的选1张锁定即可");
+      return;
+    }
+    if (!skipReuseCheck) {
+      const reusable = targets
+        .map((a) => ({ a, matches: reuseMatchesFor(a) }))
+        .filter((x) => x.matches.length > 0);
+      if (reusable.length > 0) {
+        setConfirm({
+          text: `先别生成新的：有 ${reusable.length} 项在之前的项目里有可复用的锁定资产（${reusable.map((x) => `「${x.a.name}」←《${x.matches[0]!.uni.projectTitle}》${x.matches[0]!.uni.code}「${x.matches[0]!.uni.name}」`).join("；")}）。复用能让宇宙里的同一事物保持一致。点「取消」回到资产卡逐项选「复用这个」；确定都不用、全部生成新的，再点确认。`,
+          confirmLabel: "不用复用，生成新的",
+          action: () => {
+            const dismissById = new Map(reusable.map((x) => [x.a.id, x.matches.map((m) => m.uni.key)]));
+            patch({
+              assets: proj.assets.map((a) => dismissById.has(a.id)
+                ? { ...a, reuseDismissed: [...new Set([...(a.reuseDismissed ?? []), ...dismissById.get(a.id)!])] }
+                : a),
+            });
+            void generateAllAssets(true);
+          },
+        });
+        return;
+      }
+    }
+    batchCancelRef.current = false;
+    const queue = [...targets];
+    let done = 0, okItems = 0, failItems = 0;
+    setBatchGen({ total: targets.length, done: 0, queue: queue.map((a) => a.id) });
+    const worker = async () => {
+      while (queue.length > 0 && !batchCancelRef.current) {
+        const asset = queue.shift()!;
+        setBatchGen((b) => (b ? { ...b, queue: queue.map((a) => a.id) } : b));
+        const ok = await generateAsset(asset, { quiet: true });
+        done++;
+        if (ok > 0) okItems++; else failItems++;
+        setBatchGen((b) => (b ? { total: b.total, done, queue: queue.map((a) => a.id) } : b));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, targets.length) }, () => worker()));
+    setBatchGen(null);
+    if (batchCancelRef.current) {
+      showToast(`已停止一键生成：完成 ${done}/${targets.length} 项，剩下的可再点一键生成`);
+    } else if (failItems > 0) {
+      showToast(`一键生成完成：${okItems} 项已出候选，${failItems} 项失败，失败的点单项重新生成`);
+    } else {
+      showToast(`全部 ${okItems} 项已生成，每项选1张锁定`);
+    }
+  };
+
+  /** 单项生成前同样优先复用：有可复用候选先提醒，确认不用才生成新的。 */
+  const askGenerateAsset = (asset: Asset) => {
+    expandAssetCandidates(asset.id);
+    const matches = reuseMatchesFor(asset);
+    if (matches.length === 0) {
+      void generateAsset(asset);
+      return;
+    }
+    const top = matches[0]!;
+    setConfirm({
+      text: `「${asset.name}」在之前的项目里有可复用的锁定资产：《${top.uni.projectTitle}》${top.uni.code}「${top.uni.name}」（${top.reason}）。复用能保持宇宙一致，点「取消」回到资产卡选「复用这个」；确定不用、生成新的，再点确认。`,
+      confirmLabel: "不用复用，生成新的",
+      action: () => {
+        dismissReuseFor(asset, matches);
+        void generateAsset(asset);
+      },
+    });
+  };
+
+  /** 增强提示词生成：用户对生成图不满意，输入想要的样子/改哪里，
+   *  AI 先把用户文本增强融合成英文生图片段，再生成2张候选；
+   *  用了什么增强词记录在资产卡上。融合失败就用原文直接生成，不卡住。 */
+  const generateAssetEnhanced = async (asset: Asset) => {
+    const text = asset.enhancePrompt.trim();
+    if (!text) { showToast("先写增强提示词：想要的样子，或者改哪里"); return; }
+    if (!proj || enhancingId || genBusyKeys.has(`asset:${asset.id}`)) return;
+    expandAssetCandidates(asset.id);
+    setEnhancingId(asset.id);
+    let fragment = "";
+    try {
+      const data = await api.aiStage({
+        kind: "enhance",
+        template: "抖音萌宠短视频",
+        brief: text,
+        context: [
+          `要增强的资产：[${asset.kind}] ${asset.name || "未命名"}${asset.imageId ? "（已有锁定参考图）" : "（还没锁定图）"}`,
+          proj.topic && `选题：${proj.topic}`,
+          proj.script.trim() && `剧本：${proj.script.trim()}`,
+          proj.vision.trim() && `成片想象稿：${proj.vision.trim()}`,
+        ].filter(Boolean).join("\n").slice(0, 6000),
+      });
+      fragment = data.script.trim();
+    } catch {
+      fragment = "";
+    } finally {
+      setEnhancingId(null);
+    }
+    showToast(fragment ? "增强词已融合，正在按它生成2张…" : "增强融合没成功，按你的原话生成2张…");
+    void generateAsset(asset, { enhanceText: text, enhancedFragment: fragment });
+  };
+
+  /* ---------- 封面：和分镜图同一套旁聊交接 ----------
+   * 空间内生图带不了锁定资产像素，在这里生成封面等于没参考资产图，
+   * 所以封面不在空间里生成：复制提示词到旁聊，助手读素材文件真参考
+   * 生成，用户回传上传选定。旧版空间生成的候选保留可看并如实标注。 */
+  const coverRefShot = (): { shot: Shot; index: number } | null => {
+    if (!proj || proj.shots.length === 0) return null;
+    // coverKfShotId: null=默认借首个已保存分镜图，""=用户明确选了不借。
+    if (coverKfShotId === "") return null;
+    const picked = coverKfShotId ? proj.shots.findIndex((x) => x.id === coverKfShotId) : -1;
+    const index = picked >= 0 ? picked : proj.shots.findIndex((x, xi) => shotDoneAt(x, xi));
+    if (index < 0) return null;
+    return { shot: proj.shots[index]!, index };
+  };
+
+  const coverPrompt = (): string => {
+    if (!proj) return "";
+    const assets = assetEntries();
+    const refShot = coverRefShot();
+    const coverPath = `${projectDir(projectId)}cover/cover.png`;
+    const lines = [
+      `【封面生成任务】《${projectTitle || proj.publish.title || proj.topic || proj.idea}》抖音9:16萌宠短视频封面图，图生图生成。`,
+      "",
+      // 有参考图就不复述锁定描述：参考图本身就是唯一标准，只列文件路径。
+      "先读取下面这些锁定资产文件作为参考图（参考图就是唯一标准，形象/场景/道具严格照图，不得擅自改动；这里不复述参考图内容，以图为准）：",
+      ...(assets.length > 0
+        ? assets.map((e) => `- ${e.code} [${e.kind}] ${e.name || "未命名"}：${e.fullPath}`)
+        : ["- （暂无锁定资产文件，先回工作台资产锁定步锁定并点「准备并交给助手保存」）"]),
+      ...(refShot
+        ? [`- ${shotCode(refShot.shot, refShot.index)} 镜${refShot.index + 1}分镜图（可选参考：封面瞬间和构图可以借它）：${keyframePathOf(refShot.shot, refShot.index)}`]
+        : []),
+      "",
+      "融合要求：把角色放进场景里，道具只出现封面画面里用到的、按剧情位置放，没用到的不要画。角色参考文件是三视图合图（同一只萌宠的正面/侧面/背面），按封面角度取对应视图，不要把多个角度画进同一张封面。",
+      `封面画面：${proj.hook || proj.publish.title || proj.topic || proj.idea || "萌宠最抓眼的一个瞬间"}——选全片最有记忆点、最让人想点开的瞬间。`,
+      "身份锁定 vs 表情可变：毛色花纹、体型、眼色、配饰严格照参考图不可变，表情按封面瞬间情绪画到位但克制真实、宠物尺度，不要夸张拟人化大表情。",
+      "构图：9:16竖屏，萌宠主体突出、占画面大半，表情抓眼但克制真实、最好看向镜头；上方留一块干净空间给封面大字后期排版" +
+        (proj.publish.coverText ? `（大字是「${proj.publish.coverText}」，后期加）` : "（大字后期加）") +
+        "，画面内不生成任何文字、字幕、水印、logo。自拍/三脚架/第三人称跟拍感，自然光，写实；无多余动物和人物，爪子耳朵尾巴完整不变形。",
+      `负向词：${NEGATIVE}, expressionless face, stiff expression, blank stare, default cute face, changed identity, different pet, recolored fur, altered eye color, extra animals, extra people, collage, split screen`,
+      "",
+      `生成2张候选给我选（选图先看表情抓不抓眼、到不到位且不夸张，再看一致性）。选定后请保存为：${coverPath}，并把选定那张发给我，我上传回工作台设为封面（会纳入整包导出）。`,
+      "如果按上面的路径读不到素材文件，先停下告诉我，不要凭空生成；我回工作台重新点「准备并交给助手保存」或导出资产包。",
+    ];
+    return lines.join("\n");
+  };
+
+  /* ---------- video task pack / export ---------- */
+  /* ---------- 分镜图提示词任务卡 / 视频任务包（引用落盘素材路径） ---------- */
+  /* 神态解析：情绪名与强度从神态字段里读（格式「情绪：X（强度N/5）；…」），
+     读不到就用原文摘要。视频任务包的情绪弧线与高潮判断靠它。 */
+  const expressionEmotion = (shot: Shot): string => {
+    if (isCalmShot(shot)) return "无表情·自然状态";
+    const m = shot.expression.match(/情绪[:：]\s*([^（(；;，,]+)/);
+    return m?.[1]?.trim() || (shot.expression.trim() ? shot.expression.trim().slice(0, 12) : "未填写神态");
+  };
+  const expressionIntensity = (shot: Shot): number => {
+    const m = shot.expression.match(/强度\s*([1-5])/);
+    return m ? Number(m[1]) : 0;
+  };
+  const EXPRESSION_NEGATIVE = "stiff frozen expression, blank stare where an expression is specified, exaggerated human-like expression, 表情僵硬, 该有表情却面无表情, 夸张拟人化表情";
+  const CALM_NEGATIVE = "exaggerated expression, human-like facial expression, wide grin, shocked face, forced cute pose, 表情夸张, 拟人化大表情, 咧嘴大笑";
+
+  /* ---- 统一数据源：分镜结构化数据是唯一真相 ----
+     分镜图提示词与视频任务包全部从同一份分镜字段（动作/神态/景别/运镜/
+     字幕/声音/时长/场景/衔接）+ 资产编号派生，逐镜引用原文，不各自再编。
+     签名 = 派生输入的哈希：复制出去时记下签名，分镜一改签名就对不上，
+     界面把旧提示词/旧任务包标已过期；任务包文本里也带签名，旁聊拿到旧包
+     能核对是不是最新分镜。 */
+  const hashStr = (s: string): string => {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  };
+  const shotData = (shot: Shot, index: number) => ({
+    // 想象稿进签名：改想象稿或分镜，已复制的下游提示词都标过期。
+    vision: visionSigOf(proj?.vision ?? ""),
+    code: shotCode(shot, index), duration: shot.duration, shotSize: shot.shotSize,
+    camera: shot.camera, expression: shot.expression, action: shot.action,
+    scene: shot.scene, continuity: shot.continuity, subtitle: shot.subtitle, sound: shot.sound,
+    refs: lockedRefsForShot(shot).map((r) => `${r.code}:${r.path}`),
+  });
+  const shotSig = (shot: Shot, index: number): string => hashStr(JSON.stringify(shotData(shot, index)));
+  const groupSig = (group: number): string => {
+    if (!proj) return "";
+    const g = groupShots(proj.shots).find((x) => x.group === group);
+    if (!g) return "";
+    return hashStr(JSON.stringify({
+      title: projectTitle, direction: proj.direction,
+      shots: g.shots.map((s) => shotData(s, proj.shots.indexOf(s))),
+      assets: assetEntries().map((e) => `${e.code}:${e.name}:${e.fullPath}`),
+    }));
+  };
+  const keyframeStale = (shot: Shot, index: number): boolean => {
+    const saved = proj?.promptSigs.keyframe[shot.id];
+    return Boolean(saved && saved !== shotSig(shot, index));
+  };
+  const videoStale = (group: number): boolean => {
+    const saved = proj?.promptSigs.video[String(group)];
+    return Boolean(saved && saved !== groupSig(group));
+  };
+
+  /* 一致性自检：生成视频任务包前逐镜核对分镜数据本身与派生结果。
+     error = 矛盾/缺关键字段，拦住复制（不带病生成）；warn = 不完整但
+     不矛盾，明说但不拦。时间段/情绪弧线/字幕声音/资产编号由同一份
+     数据派生，这里核对它们的输入是否对齐。 */
+  interface ConsistencyIssue { level: "error" | "warn"; text: string }
+  const consistencyIssues = (): ConsistencyIssue[] => {
+    if (!proj) return [];
+    const issues: ConsistencyIssue[] = [];
+    const err = (text: string) => issues.push({ level: "error", text });
+    const warn = (text: string) => issues.push({ level: "warn", text });
+    if (proj.shots.length === 0) { err("还没有分镜，先回第6步拆分镜。"); return issues; }
+    const codes = proj.shots.map((s, i) => shotCode(s, i));
+    const dupCodes = codes.filter((c, i) => codes.indexOf(c) !== i);
+    if (dupCodes.length > 0) err(`分镜编号重复：${[...new Set(dupCodes)].join("、")}，分镜图路径会互相覆盖。`);
+    const assetCodes = proj.assets.map((a, i) => assetCode(a, i));
+    const dupAssets = assetCodes.filter((c, i) => assetCodes.indexOf(c) !== i);
+    if (dupAssets.length > 0) err(`资产编号重复：${[...new Set(dupAssets)].join("、")}，任务包资产路径会对不上。`);
+    if (!proj.assets.some((a) => a.kind === "角色" && a.imageId)) {
+      err("没有已锁定的角色资产：任务包里的资产编号无从对齐，先去资产步锁定萌宠三视图。");
+    }
+    let noSubtitle = 0, noSound = 0, noSceneRef = 0, badFormat = 0, missingKf = 0, shortShots = 0, strongShots = 0;
+    proj.shots.forEach((s, i) => {
+      const label = `镜${i + 1}（${shotCode(s, i)}）`;
+      if (!s.action.trim()) err(`${label}动作为空，任务包这一段没内容。`);
+      if (!s.expression.trim()) err(`${label}神态未填（无表情也要写「无表情，自然状态」），生成时不知道这一镜该不该有表情。`);
+      else if (!isCalmShot(s) && (!/强度\s*[1-5]/.test(s.expression) || !s.expression.includes("面部"))) badFormat++;
+      if (!s.shotSize.trim()) err(`${label}景别为空。`);
+      if (!s.camera.trim()) err(`${label}运镜未单独写（旧版简写），任务包运镜行会缺。`);
+      if (!(s.duration >= 1 && s.duration <= 30)) err(`${label}时长 ${s.duration} 秒不合理（单镜最长30秒），时间段会对不上。`);
+      else if (s.duration < 5) shortShots++;
+      const inten = expressionIntensity(s);
+      if (inten >= 4) strongShots++;
+      if (inten >= 4 && !/近景|特写/.test(s.shotSize)) {
+        err(`${label}神态强度${inten}/5是情绪高潮，但景别是「${s.shotSize || "未填"}」，不是近景/面部特写，脸会太小。`);
+      }
+      if (!s.subtitle.trim()) noSubtitle++;
+      else if (s.subtitle.trim().length > 14) warn(`${label}字幕「${s.subtitle.trim()}」偏长（${s.subtitle.trim().length}字），后期字幕建议≤12字。`);
+      if (!s.sound.trim()) noSound++;
+      if (s.scene.trim() && !lockedRefsForShot(s).some((r) => r.label.startsWith("场景"))) noSceneRef++;
+      if (!shotDoneAt(s, i)) missingKf++;
+    });
+    const groups = groupShots(proj.shots);
+    const totalSec = proj.shots.reduce((sum, s) => sum + s.duration, 0);
+    const groupSec = groups.reduce((sum, g) => sum + g.seconds, 0);
+    if (totalSec !== groupSec) err(`时长对不上：分镜总时长 ${totalSec} 秒，分组累计 ${groupSec} 秒。`);
+    const unlocked = proj.assets.filter((a) => a.name.trim() && !a.imageId);
+    if (unlocked.length > 0) warn(`有 ${unlocked.length} 项资产还没锁定图（${unlocked.map((a) => a.name).join("、")}），任务包资产清单里不会有它们。`);
+    if (badFormat > 0) warn(`有 ${badFormat} 镜有表情但神态格式不完整（缺强度/面部动作），可点「AI一键补神态」重写；无表情镜写「无表情，自然状态」即可。`);
+    if (shortShots > 0) warn(`有 ${shortShots} 镜短于5秒——分镜以5秒、10秒左右长镜为主，能合并成一镜的建议回第6步合并或重新拆，别拆碎镜。`);
+    if (strongShots > 2) warn(`有 ${strongShots} 镜神态强度4-5偏多——宠物表情宜克制，强表情全片留一两处高潮就够，其余降到1-3或无表情。`);
+    if (!proj.vision.trim()) warn("还没有成片想象稿——回第4步成片想象先想象成片，分镜图/视频提示词以想象稿+分镜为据才统一。");
+    else if (proj.shotsVisionSig !== visionSigOf(proj.vision)) warn("想象稿已改、分镜还没按新想象稿重拆，下游提示词与想象稿可能对不上，建议回第6步重新拆。");
+    groups.forEach((g) => { if (g.seconds > 30) err(`第${g.group}组 ${g.seconds} 秒超过单组30秒上限，一次生成不了。`); });
+    if (noSceneRef > 0) warn(`有 ${noSceneRef} 镜的场景没有对应的已锁定场景资产，分镜图/视频只能靠文字场景。`);
+    if (missingKf > 0) warn(`有 ${missingKf} 镜分镜图还没检测到已保存，任务包按确定路径引用，生成前先确认文件在。`);
+    if (noSubtitle > 0) warn(`有 ${noSubtitle} 镜没写字幕（确定不要字幕可以忽略）。`);
+    if (noSound > 0) warn(`有 ${noSound} 镜没写声音（确定只有环境声可以忽略）。`);
+    return issues;
+  };
+
+  const keyframePrompt = (shot: Shot, index: number): string => {
+    if (!proj) return "";
+    const refs = lockedRefsForShot(shot);
+    const code = shotCode(shot, index);
+    const prev = index > 0 ? proj.shots[index - 1] : undefined;
+    const calm = isCalmShot(shot);
+    const lines = [
+      `【分镜图生成任务 ${code}｜镜${index + 1}】抖音9:16萌宠短视频分镜图，图生图生成。`,
+      `数据源：本提示词以成片想象稿+分镜表镜${index + 1}（${code}）为据派生，动作/神态/景别/场景/衔接逐项引用分镜原文，资产编号 ${refs.map((r) => r.code).join("、") || "（无）"} 与资产步一致。分镜签名 ${shotSig(shot, index)}——想象稿或分镜改过后这份提示词作废，以工作台最新复制的为准，不要拿旧版生成。`,
+      proj.vision.trim() && `成片想象稿（先想象后制作：本镜在成片中的位置、氛围和节奏以它为准；与下面分镜字段冲突时以分镜字段为准并提醒我）：${proj.vision.trim()}`,
+      "",
+      // 有参考图就不复述锁定描述：参考图本身就是唯一标准，只列文件路径。
+      "先读取下面这些素材文件作为参考图（参考图就是唯一标准，形象/场景/道具严格照图，不得擅自改动；这里不复述参考图内容，以图为准）：",
+      ...(refs.length > 0
+        ? refs.map((r) => `- ${r.code} ${r.label}：${r.path}`)
+        : ["- （暂无锁定素材文件，先回工作台资产锁定步锁定并点「准备并交给助手保存」）"]),
+      ...(prev && shotDoneAt(prev, index - 1)
+        ? [`- 上一镜分镜图（衔接参考：姿势、配饰状态、道具位置与它接上）：${keyframePathOf(prev, index - 1)}`]
+        : []),
+      "",
+      "融合要求：把角色放进场景里，道具只出现本镜画面里用到的、按剧情位置放，没用到的道具不要画进画面；角色参考文件是三视图合图（同一只萌宠的正面/侧面/背面），按本镜角度取对应视图。只融合这一个瞬间，不要拼贴、不要分屏，也不要把三视图的多个角度画进同一镜。",
+      `本镜画面：${shot.action}`,
+      calm
+        ? `神态：${shot.expression.trim()}。这一镜就是无表情、自然平静——画自然放松的脸和眼神，不要硬加表情、不要夸张拟人化，宠物真实状态就是最好的。`
+        : shot.expression.trim()
+          ? `神态（本镜是表情点，表情要画出来但克制真实、宠物尺度，不要夸张拟人化）：${shot.expression.trim()}`
+          : "神态：本镜还没填神态——默认按无表情自然状态画（眼神放松、呼吸平稳），不要硬加表情；也提醒我回工作台分镜步点「AI一键补神态」确认这一镜该不该有表情。",
+      calm || !shot.expression.trim()
+        ? "身份锁定（重要）：毛色花纹、体型、眼色、配饰、场景、道具严格照参考图、不可变；表情保持自然平静，不要擅自给它加喜怒哀乐。耳朵被帽子等配饰盖住时不要画耳朵动。"
+        : "身份锁定 vs 表情可变（重要）：毛色花纹、体型、眼色、配饰、场景、道具是身份，严格照参考图、不可变；表情、眼神、眼睑、瞳孔、嘴型、歪头、胡须、尾巴姿态按上面的神态画，但幅度克制、按真实宠物来，不要瞪眼张大嘴式夸张，也不要照搬三视图默认脸把表情点抹掉。耳朵被帽子等配饰盖住时不要靠耳朵表达情绪，用眼睛、嘴巴、胡须和歪头补足。",
+      shot.scene && `所用场景：${shot.scene}`,
+      `景别/机位：${shot.shotSize || "中景"}；自拍/三脚架/第三人称跟拍感，自然光，写实。`,
+      shot.continuity && `与前后镜衔接：${shot.continuity}`,
+      `本镜时长 ${shot.duration} 秒（视频任务包的时间段按此）；字幕「${shot.subtitle}」声音：${shot.sound || "（未写）"}——字幕后期添加、声音是视频阶段的事，都不要画进这张图。`,
+      "画幅9:16竖屏。画面内无文字、无字幕、无水印、无logo；无多余动物和人物；爪子耳朵尾巴完整不变形。",
+      `负向词：${NEGATIVE}, ${calm || !shot.expression.trim() ? CALM_NEGATIVE : EXPRESSION_NEGATIVE}, changed identity, different pet, recolored fur, altered eye color, extra animals, extra people, collage, split screen`,
+      "",
+      calm || !shot.expression.trim()
+        ? "选图标准（2张选1）：先看自然真实——眼神放松、姿态自然、没有硬加的夸张表情；再看身份一致性和构图。表情夸张拟人化的那张不要选。"
+        : "选图标准（2张选1）：先看表情是否到位但克制——眼神方向、嘴型、歪头胡须尾巴对不对得上神态字段、幅度是不是真实宠物尺度；再看身份一致性和构图。表情没画出来或夸张过头的都不要将就，宁可重新生成。",
+      `生成2张候选给我选。选定后请直接保存为：${keyframePathOf(shot, index)}，并告诉我已保存；不用再把图发我上传回工作台，我回工作台会自动检测到。`,
+      "如果按上面的路径读不到素材文件，先停下告诉我，不要凭空生成；我回工作台重新点「准备并交给助手保存」或导出资产包。",
+    ];
+    return lines.filter(Boolean).join("\n");
+  };
+
+  // 每镜按组内累计时长写成时间段（0–10秒、10–20秒这样的长镜），不写「节拍」。
+  // 长镜为主、可一镜到底；真要切镜在自然点切。分镜图只是该时间段的参考。
+  const shotVideoPrompt = (shot: Shot, index: number, startSec: number, nextShot?: Shot): string => {
+    if (!proj) return "";
+    const sameScene = Boolean(nextShot && shot.scene && nextShot.scene
+      && (shot.scene === nextShot.scene || shot.scene.includes(nextShot.scene) || nextShot.scene.includes(shot.scene)));
+    const transition = !nextShot
+      ? "本组收尾：按本段运镜的落点收住，留一个能接上下一组的姿势和位置，不要戛然而止。"
+      : sameScene
+        ? `下一段同场景、从「${nextShot.shotSize || "中景"}」起：顺本段运镜落点自然切过去或顺过去，切点在动作完成/视线移动/声音衔接处，姿势、道具、光线接上，不要跳变。`
+        : `下一段换到「${nextShot.scene || "下一场景"}」、从「${nextShot.shotSize || "中景"}」起：正常切镜或跟随宠物移动带过去，切点在动作完成/出画/声音衔接处，形象与光线氛围保持一致，不要跳变。`;
+    return [
+      `${startSec}–${startSec + shot.duration}秒｜镜${index + 1}（${shotCode(shot, index)}，${shot.shotSize || "中景"}）`,
+      `参考分镜图（先读取；是这一段的构图与形象参考，不是必须定格的首帧）：${keyframePathOf(shot, index)}${shotDoneAt(shot, index) ? "" : "（分镜图步还没检测到这张已保存，先确认已生成并存好）"}`,
+      `动作：${shot.action}`,
+      shot.expression.trim()
+        ? `神态：${shot.expression.trim()}`
+        : "神态：本镜还没填神态——默认无表情自然状态演（眼神放松、呼吸平稳），不要硬加表情；也提醒我回工作台分镜步点「AI一键补神态」确认。",
+      isCalmShot(shot) || !shot.expression.trim()
+        ? `表情变化过程：本段无表情、自然平静——眼神放松或专注看着动作对象，呼吸平稳，偶尔自然眨眼、眼神自然游移，身体姿态随动作自然变化，不刻意做表情、不硬加戏${nextShot && !isCalmShot(nextShot) ? `；到下一段表情点「${expressionEmotion(nextShot)}」时再在触发点上自然转变` : ""}。`
+        : `表情变化过程：开镜承接${index > 0 && proj.shots[index - 1]?.expression.trim() ? `上一镜「${expressionEmotion(proj.shots[index - 1]!)}」的落点` : "本段起始神态"}；在本段动作${shot.sound ? `、声音「${shot.sound}」` : ""}${shot.subtitle ? `、字幕点「${shot.subtitle}」` : ""}触发时转变——眨眼、眼神移动、瞳孔变化、嘴巴、歪头、胡须、尾巴、呼吸按神态字段动起来（按物种取适用项），幅度克制真实、不要夸张拟人化；落点停在「${expressionEmotion(shot)}」${nextShot ? `，并自然接向下一段「${expressionEmotion(nextShot)}」，切镜前后表情连续、不跳变` : "收住"}。`,
+      shot.camera.trim() && `运镜：${shot.camera.trim()}`,
+      shot.scene && `场景：${shot.scene}`,
+      shot.sound && `声音：${shot.sound}`,
+      shot.continuity && `衔接要点：${shot.continuity}`,
+      `与下一段衔接：${transition}`,
+    ].filter(Boolean).join("\n");
+  };
+
+  const groupTaskText = (group: number): string => {
+    if (!proj) return "";
+    const groups = groupShots(proj.shots);
+    const g = groups.find((x) => x.group === group);
+    if (!g) return "";
+    // 组内时间段：从 0 秒起按每镜时长累计
+    const starts: number[] = [];
+    g.shots.reduce((acc, shot) => { starts.push(acc); return acc + shot.duration; }, 0);
+    const lines = [
+      `《${projectTitle}》第${group}组视频生成任务（抖音9:16萌宠短视频，整组一条视频，约${g.seconds}秒）`,
+      `项目素材目录：${projectDir(projectId)}`,
+      `数据源：本任务包以成片想象稿+分镜表为据派生（全片 ${proj.shots.length} 镜，本组 ${g.shots.length} 镜共 ${g.seconds} 秒），逐镜动作/神态/景别/运镜/字幕/声音/时长与资产编号全部引用分镜原文，画面流与节奏照想象稿，情绪弧线与分镜神态一致、时间段与分镜时长一致、字幕声音与分镜一致，不许自行改剧情或换表情。分镜签名 ${groupSig(group)}——想象稿或分镜改过后这份任务包作废，以工作台最新复制的为准。`,
+      proj.vision.trim() && `成片想象稿（先想象后制作：先通读它，在脑子里把成片从头到尾看一遍，再按下面分镜生成；画面流、节奏停顿、情绪曲线以它为准，与分镜字段冲突时以分镜字段为准并提醒我）：${proj.vision.trim()}`,
+      PET_PERSONA,
+      "",
+      "生成方式（重要）：整组一次生成一条视频（单组最长30秒，一口气生成完），不要逐镜分开生成再拼接。下面按时间段写每一镜（0–10秒、10–20秒这样的长镜），时间段是大致位置，动作完整、看着自然优先，不用为了对齐整秒把动作生硬切断。每段按「运镜」行执行：一个主运动撑满整段，方向、速度、焦点和结尾落点都写在那一行里，照着做，不要自行叠加环绕/甩镜/大幅晃动，也不要前几秒动完后面僵住；手持呼吸感只是底色、幅度小。长镜为主、能一镜到底就一镜到底：同一串动作顺着运镜走完不要切，真需要换景别看细节、换角度、换场景时才在动作完成、视线移动、声音衔接等自然处切镜，前后姿势、位置、道具、光线接得上；不要无理由跳切、不要画面突然跳变。分镜图只是每个时间段的构图/形象参考图，不是必须定格的首帧。表情克制真实（见下面「表情表演」段）：无表情段就自然平静、不硬加戏，表情点只在标出的转折/笑点处、幅度按真实宠物来。",
+      directionDef(proj.direction)?.voice
+        ? `身份锁定不可变：形象（毛色花纹、体型、眼色、配饰）、场景、道具严格照参考图，不得擅自改动，这里不复述参考图内容、以图为准；表情按每段神态和「表情表演」段来：无表情段保持自然平静脸、不要擅自加表情，表情点段按具体动作演但克制真实、不要夸张拟人化，也不要把表情点抹成平静脸。自拍/三脚架/第三人称跟拍感，自然光，写实。本条是${proj.direction}：萌宠嘴巴开合对口型${directionDef(proj.direction)?.voice === "sing" ? "唱歌" : "说话"}，声音后期配音（每段${directionDef(proj.direction)?.voice === "sing" ? "歌词" : "台词"}见镜头声音行与字幕表），不要用宠物叫声代替。画面内无文字/字幕/水印/logo，无多余动物和人物（字幕后期添加，见字幕表）。`
+        : "身份锁定不可变：形象（毛色花纹、体型、眼色、配饰）、场景、道具严格照参考图，不得擅自改动，这里不复述参考图内容、以图为准；表情按每段神态和「表情表演」段来：无表情段保持自然平静脸、不要擅自加表情，表情点段按具体动作演但克制真实、不要夸张拟人化，也不要把表情点抹成平静脸。自拍/三脚架/第三人称跟拍感，自然光，写实。无人声，只有宠物叫声与环境声。画面内无文字/字幕/水印/logo，无多余动物和人物（字幕后期添加，见字幕表）。",
+      "",
+      "相关资产文件（先读取，作一致性参考）：",
+      ...assetEntries().map((e) => `- ${e.code} [${e.kind}] ${e.name || "未命名"}：${e.fullPath}`),
+      "",
+      "表情表演（核心规范，和运镜同等重要，逐段照此演；克制真实是第一原则）：",
+      `- 全组情绪弧线：${g.shots.map((s) => expressionEmotion(s)).join(" → ")}。大多数段落无表情自然平静是正常的，不要为了生动给每段都加表情；表情只出现在标出的转折/笑点/高潮处，变化只发生在下面写的触发点上，切镜前后连续、不跳变。`,
+      ...g.shots.map((shot, i) => {
+        const start = starts[i] ?? 0;
+        const next = g.shots[i + 1];
+        const inten = expressionIntensity(shot);
+        if (isCalmShot(shot) || !shot.expression.trim()) {
+          return `- ${start}–${start + shot.duration}秒｜镜${proj.shots.indexOf(shot) + 1}「无表情·自然状态」：全段保持自然平静——眼神放松/专注、呼吸平稳、偶尔自然眨眼和眼神游移、身体姿态随动作自然变化，不刻意做表情、不硬加戏${next && !isCalmShot(next) ? `；下一段是表情点「${expressionEmotion(next)}」，转变发生在下一段的触发点上，这里先保持平静` : ""}。`;
+        }
+        return `- ${start}–${start + shot.duration}秒｜镜${proj.shots.indexOf(shot) + 1}「${expressionEmotion(shot)}」${inten ? `（强度${inten}/5）` : ""}：起始承接${i > 0 ? `上一段落点「${expressionEmotion(g.shots[i - 1]!)}」` : "本段开镜神态"}；神态要求：${shot.expression.trim()}；触发点与本段动作${shot.sound ? `、声音「${shot.sound}」` : ""}${shot.subtitle ? `、字幕点「${shot.subtitle}」` : ""}对齐，转变时微动作按顺序动：眨眼、眼神移动、瞳孔变化、嘴巴、歪头、胡须前探/后贴（猫）或耳位尾巴（狗）、尾巴姿态、呼吸（按物种取适用项，耳朵被配饰盖住就不靠耳朵），幅度克制、真实宠物尺度，不要瞪眼张大嘴式夸张；落点停在「${expressionEmotion(shot)}」${next ? `，接向下一段「${expressionEmotion(next)}」` : "收尾"}。${inten >= 4 ? "本段是情绪高潮：近景或面部特写、脸占画面宽度一半以上，运镜落点停在脸上——但仍是宠物真实尺度，不要夸张拟人化。" : ""}`;
+      }),
+      "- 身份锁定不可变，表情克制真实：毛色花纹、体型、眼色、配饰照参考图不变；无表情段自然平静不加戏，表情点段按弧线演到位但不夸张。给无表情段硬加夸张表情、或把表情点演成僵硬平静脸，都算生成失败，要重做这一组。",
+      "",
+      "镜头（按时间段顺序）：",
+    ];
+    g.shots.forEach((shot, i) => {
+      lines.push(shotVideoPrompt(shot, proj.shots.indexOf(shot), starts[i] ?? 0, g.shots[i + 1]));
+      lines.push("");
+    });
+    lines.push("字幕表（后期添加，画面内不烧字幕）：");
+    g.shots.forEach((shot, i) => {
+      const start = starts[i] ?? 0;
+      lines.push(`- ${start}–${start + shot.duration}秒：「${shot.subtitle}」${shot.sound ? ` 声音：${shot.sound}` : ""}`);
+    });
+    lines.push("");
+    lines.push(`负向词：${NEGATIVE}, ${g.shots.some((x) => !isCalmShot(x) && x.expression.trim()) ? EXPRESSION_NEGATIVE + ", " : ""}${g.shots.some((x) => isCalmShot(x) || !x.expression.trim()) ? CALM_NEGATIVE + ", " : ""}abrupt jump, flicker, morphing, random camera drift, excessive shake, full 360 orbit, unmotivated camera movement, changed identity, different pet, recolored fur, altered eye color, extra animals, extra people${directionDef(proj.direction)?.voice ? "" : ", human voice"}`);
+    lines.push("如果按上面的路径读不到分镜图/资产文件，先停下告诉我，不要凭空生成；资产文件我回工作台重新点「准备并交给助手保存」或导出资产包，分镜图回分镜图步重新复制提示词生成。");
+    lines.push("生成后把成片发我，我上传回工作台归档。");
+    return lines.join("\n");
+  };
+
+  const copyText = async (text: string, okMsg: string) => {
+    // 剪贴板接口在某些 webview 里会挂起不返回：2 秒超时就走
+    // textarea 兜底，复制按钮永远有结果，不会点了没反应。
+    try {
+      await Promise.race([
+        navigator.clipboard.writeText(text),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("clipboard timeout")), 2000)),
+      ]);
+      showToast(okMsg);
+      return;
+    } catch { /* 走兜底 */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      showToast(ok ? okMsg : "复制失败，长按文本手动复制");
+    } catch {
+      showToast("复制失败，长按文本手动复制");
+    }
+  };
+  /* 复制下游提示词时记下当时的分镜签名；之后分镜一改，签名对不上，
+     界面就把这份已复制的旧版标已过期，提醒重新复制，不静默沿用。 */
+  const copyKeyframePrompt = async (shot: Shot, index: number) => {
+    await copyText(keyframePrompt(shot, index), `${shotCode(shot, index)} 提示词已复制，开旁聊粘贴生成`);
+    if (proj) patch({ promptSigs: { ...proj.promptSigs, keyframe: { ...proj.promptSigs.keyframe, [shot.id]: shotSig(shot, index) } } });
+  };
+  const copyGroupTask = async (group: number) => {
+    await copyText(groupTaskText(group), `第${group}组任务包已复制，到旁聊粘贴生成视频`);
+    if (proj) patch({ promptSigs: { ...proj.promptSigs, video: { ...proj.promptSigs.video, [String(group)]: groupSig(group) } } });
+  };
+  const copyAllGroupTasks = async () => {
+    const groups = groupShots(proj?.shots ?? []);
+    await copyText(groups.map((g) => groupTaskText(g.group)).join("\n\n"), "全部任务包已复制");
+    if (proj) {
+      patch({
+        promptSigs: {
+          ...proj.promptSigs,
+          video: { ...proj.promptSigs.video, ...Object.fromEntries(groups.map((g) => [String(g.group), groupSig(g.group)])) },
+        },
+      });
+    }
+  };
+
+  /* ---------- 导出整包 = 项目目录全部资产 ----------
+   * 目录结构与助手电脑 pet-factory/p<项目ID>/ 一致：assets/ 锁定图、
+   * keyframes/（空间里确有的旧版分镜图；文件在助手电脑的逐镜明说缺项）、
+   * cover/cover.png、videos/group01.mp4…、manifest/清单/剧本/分镜/字幕/
+   * 任务包/发布包文本。导出前先列打包清单+缺项，确认后才打包。 */
+  interface ExportItem { path: string; label: string; load: () => Promise<Blob> }
+  const buildExportPlan = (): { items: ExportItem[]; missing: string[] } => {
+    const items: ExportItem[] = [];
+    const missing: string[] = [];
+    if (!proj) return { items, missing };
+    const enc = new TextEncoder();
+    const textItem = (path: string, label: string, text: string) =>
+      items.push({ path, label, load: async () => new Blob([enc.encode(text)], { type: "text/plain" }) });
+    const imgItem = (img: Img, path: string, label: string) =>
+      items.push({
+        path, label,
+        load: async () => {
+          const res = await fetch(img.url);
+          if (!res.ok) throw new Error(`读取失败（${res.status}）`);
+          return new Blob([await blobToPngBytes(await res.blob()) as BlobPart], { type: "image/png" });
+        },
+      });
+
+    // assets/ 锁定图 + 未锁定缺项
+    for (const e of assetEntries()) imgItem(e.img, e.relativePath, `${e.code} [${e.kind}] ${e.name || "未命名"}`);
+    proj.assets.forEach((a, ai) => {
+      if (!a.imageId) missing.push(`${assetCode(a, ai)} [${a.kind}]「${a.name || "未命名"}」还没锁定图片，不在包里`);
+    });
+    if (proj.assets.length === 0) missing.push("还没有任何资产卡，assets/ 为空");
+
+    // keyframes/：空间里确有的旧版回填图打包；其余分镜图文件在助手电脑目录，逐镜明说
+    proj.shots.forEach((shot, i) => {
+      const code = shotCode(shot, i);
+      const rel = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.png`;
+      const img = imgOf(shot.keyframeImageId);
+      if (img) imgItem(img, rel, `${code} 镜${i + 1}分镜图`);
+      else missing.push(`${rel} 不在包里：分镜图文件在助手电脑目录（${shotDoneAt(shot, i) ? "已检测到保存" : "还没生成"}），空间里没有这张图`);
+    });
+
+    // cover/cover.png
+    const cover = imgOf(proj.coverImageId);
+    if (cover) imgItem(cover, "cover/cover.png", "选定封面");
+    else missing.push("cover/cover.png 不在包里：封面还没选定（复制封面提示词到旁聊生成后回传上传）");
+
+    // videos/groupXX.mp4 每组回传成片
+    const groups = groupShots(proj.shots);
+    for (const g of groups) {
+      const video = imgOf(proj.groupVideos[String(g.group)]);
+      const ext = video?.mimeType?.includes("quicktime") ? "mov"
+        : video?.mimeType?.includes("webm") ? "webm" : "mp4";
+      const rel = `videos/group${String(g.group).padStart(2, "0")}.${ext}`;
+      if (video) {
+        items.push({
+          path: rel, label: `第${g.group}组成片视频`,
+          load: async () => {
+            const res = await fetch(video.url);
+            if (!res.ok) throw new Error(`读取失败（${res.status}）`);
+            return res.blob();
+          },
+        });
+      } else {
+        missing.push(`${rel} 不在包里：第${g.group}组视频还没回传到工作台`);
+      }
+    }
+    if (groups.length === 0) missing.push("还没有分镜分组，videos/ 为空");
+
+    // 文本：manifest/清单/剧本/分镜/字幕/任务包/发布包/项目数据
+    const { manifestJson, manifestText } = buildManifest();
+    textItem("manifest.json", "素材 manifest", manifestJson);
+    textItem("素材清单.txt", "素材清单", manifestText);
+    if (proj.script.trim()) {
+      textItem("剧本.txt", "剧本（一段故事）",
+        `《${projectTitle}》\n选题：${proj.topic}\n钩子：${proj.hook}\n\n${proj.script}\n`);
+    } else missing.push("剧本.txt 不在包里：剧本还是空的");
+    if (proj.vision.trim()) {
+      textItem("成片想象稿.txt", "成片想象稿（先想象后制作的依据）",
+        `《${projectTitle}》成片想象稿\n\n${proj.vision.trim()}\n`);
+    } else missing.push("成片想象稿.txt 不在包里：想象稿还是空的");
+    const board = proj.shots.map((sh, i) =>
+      `镜${i + 1} ${sh.duration}秒 ${sh.shotSize}｜运镜：${sh.camera}｜动作：${sh.action}｜神态：${sh.expression || "（未填写）"}｜场景：${sh.scene}｜字幕「${sh.subtitle}」${sh.sound ? `｜声音：${sh.sound}` : ""}${sh.continuity ? `｜衔接：${sh.continuity}` : ""}`).join("\n");
+    textItem("分镜表.txt", "分镜表", `《${projectTitle}》分镜表\n\n${board}\n`);
+    const subs = groups.map((g) => {
+      let acc = 0;
+      const rows = g.shots.map((sh) => {
+        const row = `- ${acc}–${acc + sh.duration}秒：「${sh.subtitle}」${sh.sound ? ` 声音：${sh.sound}` : ""}`;
+        acc += sh.duration;
+        return row;
+      });
+      return `第${g.group}组字幕表（后期添加）：\n${rows.join("\n")}`;
+    }).join("\n\n");
+    textItem("字幕表.txt", "字幕表", `${subs}\n`);
+    textItem("视频任务包.txt", "每组视频任务包", groups.map((g) => groupTaskText(g.group)).join("\n\n"));
+    textItem("封面提示词.txt", "封面生成提示词", `${coverPrompt()}\n`);
+    textItem("发布包.txt", "抖音发布包",
+      `标题：${proj.publish.title}\n文案：${proj.publish.body}\n标签：${proj.publish.tags}\n置顶评论：${proj.publish.pinned}\n封面大字：${proj.publish.coverText}\n${proj.publish.aiLabel ? "发布时勾选AI生成标识" : ""}\n`);
+    textItem("项目数据.json", "项目数据（可导入其他 Muse）",
+      JSON.stringify({ title: projectTitle, project: proj }, null, 2));
+    return { items, missing };
+  };
+
+  const exportZip = async () => {
+    if (!proj || exporting) return;
+    const { items, missing } = buildExportPlan();
+    setExportFailures([]);
+    const files: Array<{ name: string; blob: Blob }> = [];
+    const failures: string[] = [];
+    try {
+      // 逐项读取（不并行抢内存/网络），每项失败自动重试3次（视频大文件
+      // 偶发拉取失败），仍失败不拖垮整包：跳过并如实列出。
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        let lastError: unknown = null;
+        let loaded: Blob | null = null;
+        for (let attempt = 0; attempt < 3 && !loaded; attempt++) {
+          setExporting(`正在打包 ${i + 1}/${items.length}：${item.path}${attempt > 0 ? `（第${attempt + 1}次尝试）` : ""}`);
+          try {
+            loaded = await item.load();
+          } catch (e) {
+            lastError = e;
+            if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          }
+        }
+        if (loaded) files.push({ name: item.path, blob: loaded });
+        else {
+          const raw = lastError instanceof Error ? lastError.message : "读取失败";
+          failures.push(`${item.path} 打包失败：${/failed to fetch|network|load failed/i.test(raw) ? "网络读取失败，重试3次仍不行，再点一次导出试试" : raw}`);
+        }
+      }
+      if (files.length === 0) {
+        setExportFailures(failures);
+        showToast("整包导出失败：一项都没打包上，看下面失败清单");
+        return;
+      }
+      setExporting(`正在组装 zip（${files.length} 项，视频分片打包中）…`);
+      const zip = await buildZipStreaming(files, (name, i, total) =>
+        setExporting(`正在组装 zip ${i + 1}/${total}：${name}`));
+      const msg = await shareOrDownload(zip, `${projectTitle || "萌宠视频"}-整包.zip`);
+      setExportFailures(failures);
+      showToast(failures.length > 0
+        ? `${msg}；整包已导出 ${files.length} 项，${failures.length} 项失败见清单，缺项 ${missing.length} 项未打包`
+        : `${msg}；整包已导出 ${files.length} 项${missing.length > 0 ? `，缺项 ${missing.length} 项未打包（见清单）` : "，项目目录资产齐全"}`);
+    } catch (e) {
+      setExportFailures([...failures, e instanceof Error ? e.message : "导出失败"]);
+      showToast(`整包导出失败：已打包 ${files.length} 项但 zip 没组装完，再点一次试试`);
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const exportProjectJson = async () => {
+    if (!proj) return;
+    const blob = new Blob([JSON.stringify({ title: projectTitle, project: proj }, null, 2)], { type: "application/json" });
+    showToast(await shareOrDownload(blob, `${projectTitle || "萌宠视频"}-项目.json`));
+  };
+
+  /* 图片库：只保留资产锁定的图片 */
+  const lockedLibrary = useMemo(() => {
+    const items: Array<{ img: Img; label: string; project: string }> = [];
+    const seen = new Set<number>();
+    const collect = (p: Project, title: string) => {
+      for (const a of p.assets) {
+        const entries: Array<[number | null, string]> = [
+          [a.imageId, a.kind === "角色" ? `${a.kind}·${a.name || "未命名"}·三视图` : `${a.kind}·${a.name || "未命名"}`],
+        ];
+        for (const [id, label] of entries) {
+          if (!id || seen.has(id)) continue;
+          const img = imagesById.get(id);
+          if (!img) continue;
+          seen.add(id);
+          items.push({ img, label, project: title });
+        }
+      }
+    };
+    for (const row of state.data?.projects ?? []) {
+      if (row.id === projectId) continue;
+      try { collect(normalizeProject(JSON.parse(row.dataJson)), row.title); } catch { /* skip */ }
+    }
+    if (proj) collect(proj, projectTitle);
+    return items;
+  }, [state.data, imagesById, proj, projectId, projectTitle]);
+
+  /* ---------- shared UI pieces ---------- */
+  const textField = (label: string, value: string, onChange: (v: string) => void, rows = 1, placeholder = "") => (
+    <div>
+      <label className={labelCls}>{label}</label>
+      {rows > 1 ? (
+        <textarea aria-label={label} className={`${inputCls} mt-1`} rows={rows} value={value} placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)} />
+      ) : (
+        <input aria-label={label} className={`${inputCls} mt-1`} value={value} placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)} />
+      )}
+    </div>
+  );
+
+  /** 资产候选图：生成中/失败可重试，选1张锁定（不做自动比对）。 */
+  const candidateGrid = (opts: {
+    genKey: string;
+    candidateIds: number[];
+    selectedId: number | null;
+    onSelect: (id: number) => void;
+    onRetry: (variation: number) => void;
+    selectLabel: string;
+  }) => {
+    const slots = slotsByKey[opts.genKey];
+    const busy = genBusyKeys.has(opts.genKey);
+    return (
+      <div>
+        {busy && <p className="mt-2 text-[12px] text-[var(--dim)]">生成中…已等 {genElapsed} 秒，通常 15–60 秒一张</p>}
+        {slots?.some((s) => s.status === "fail") && (
+          <div className="mt-2 space-y-1">
+            {slots.map((s, i) => s.status === "fail" ? (
+              <div key={i} className="flex items-center gap-2 text-[12px] text-[var(--bad)]">
+                <span className="flex-1">第{i + 1}张失败：{s.error}</span>
+                <button type="button" aria-label={`重试第${i + 1}张`} className={btnCls} disabled={busy}
+                  onClick={() => opts.onRetry(i)}>重试这一张</button>
+              </div>
+            ) : null)}
+          </div>
+        )}
+        {opts.candidateIds.length > 0 && (
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {opts.candidateIds.map((id) => {
+              const img = imgOf(id);
+              if (!img) return null;
+              const selected = opts.selectedId === id;
+              return (
+                <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                  <button type="button" aria-label="查看大图" className="block w-full" onClick={() => setLightbox(img)}>
+                    <img src={img.url} alt={img.filename} className="aspect-[3/4] w-full object-cover" />
+                  </button>
+                  <div className="p-2">
+                    <button type="button" aria-label={opts.selectLabel} disabled={selected}
+                      className={`mt-1.5 w-full rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)]"}`}
+                      onClick={() => opts.onSelect(id)}>
+                      {selected ? "已选定" : opts.selectLabel}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const stepDone = (step: number): boolean => {
+    if (!proj) return false;
+    switch (step) {
+      case 1: return proj.assets.some((a) => a.kind === "角色" && a.imageId);
+      case 2: return Boolean(proj.topic.trim() || proj.idea.trim());
+      case 3: return Boolean(proj.script.trim());
+      case 4: return Boolean(proj.vision.trim());
+      case 5: return proj.assets.length > 0 && proj.assets.every((a) => a.imageId);
+      case 6: return proj.shots.length > 0;
+      case 7: return proj.shots.length > 0 && proj.shots.every((s, i) => shotDoneAt(s, i));
+      case 8: return Object.values(proj.groupStatus).some((s) => s === "已生成");
+      case 9: return Boolean(proj.publish.title.trim());
+      default: return false;
+    }
+  };
+
+  /* ---------- step bodies ---------- */
+  const renderStep = () => {
+    if (!proj) return null;
+    const step = proj.step;
+
+    if (step === 1) {
+      const pets = proj.assets.filter((a) => a.kind === "角色");
+      const universePetCount = universeAssets.filter((u) => u.kind === "角色").length;
+      return (
+        <div className="space-y-4">
+          <div className="grid grid-cols-[1.25fr_1fr] gap-2">
+            <button type="button" aria-label="选择萌宠三视图参考图" className={`${btnAccent} py-3`}
+              disabled={uploading !== null} onClick={() => pickFile({ kind: "pets" }, true)}>
+              {uploading === "pets" ? "上传中…" : pets.length === 0 ? "选择萌宠三视图参考图（可多选）" : "再添加一只萌宠（三视图合图）"}
+            </button>
+            <button type="button" aria-label="从萌宠宇宙库选萌宠" className={`${btnCls} py-3 text-[13px] font-medium`}
+              onClick={() => { setPetUniversePicked([]); setPetUniverseSearch(""); setPetUniverseOpen(true); }}>
+              从宇宙库选萌宠（{universePetCount}只）
+            </button>
+          </div>
+          <p className="text-[12px] leading-5 text-[var(--dim)]">
+            每只萌宠一张三视图合图（正面、侧面、背面在同一张图里），不用分开传三张。多选几张就是几只萌宠，各自建卡；
+            也可以从萌宠宇宙库选之前项目已锁定的角色，名字和三视图直接带进来。
+            整条流水线严格按三视图生成形象，不擅自改动。没有三视图也可以直接下一步，后面 AI 生成。
+          </p>
+          {pets.map((pet, i) => {
+            const threeView = imgOf(pet.imageId);
+            return (
+              <div key={pet.id} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <div className="flex items-center gap-2">
+                  <input aria-label="萌宠名字" className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[14px]"
+                    value={pet.name} placeholder={`给它起个名字（萌宠${i + 1}）`}
+                    onChange={(e) => updateAsset(pet.id, { name: e.target.value })} />
+                  <button type="button" aria-label={`删除萌宠${i + 1}`} className="px-1 text-[13px] text-[var(--bad)]"
+                    onClick={() => patch({ assets: proj.assets.filter((a) => a.id !== pet.id) })}>删除</button>
+                </div>
+                {pet.reusedFrom && (
+                  <p className="mt-1.5 text-[11px] leading-4 text-[var(--dim)]">
+                    来自萌宠宇宙库《{pet.reusedFrom.projectTitle}》（p{pet.reusedFrom.projectId}）{pet.reusedFrom.code}，三视图已复制进来
+                  </p>
+                )}
+                <p className={`${labelCls} mt-2`}>三视图参考图（一张合图）</p>
+                {threeView ? (
+                  <button type="button" aria-label="查看三视图大图" className="mt-1 block w-full" onClick={() => setLightbox(threeView)}>
+                    <img src={threeView.url} alt={`${pet.name || `萌宠${i + 1}`}三视图`} className="max-h-64 w-full rounded-md bg-[var(--surface)] object-contain" />
+                  </button>
+                ) : (
+                  <div className="mt-1 flex h-28 items-center justify-center rounded-md bg-[var(--surface)] text-[12px] text-[var(--dim)]">
+                    还没有三视图，上传一张合图，或到资产步 AI 生成
+                  </div>
+                )}
+                <button type="button" aria-label={`${threeView ? "更换" : "上传"}萌宠${i + 1}三视图参考图`} className={`${btnCls} mt-2`}
+                  disabled={uploading !== null} onClick={() => pickFile({ kind: "asset", id: pet.id })}>
+                  {threeView ? "更换三视图" : "上传三视图合图"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (step === 2) {
+      // 两条路线二选一（顶部切换，互不串扰、切路线不触发生成）：
+      // A「我自己想主题」：输入框 +「AI想象」，点才按输入生成选题角度
+      //   卡，选卡定选题/钩子，也可以不选直接下一步；不显示方向格/灵感。
+      // B「没灵感，AI帮我想」：方向格点方向只选中，再点「AI帮我想」
+      //   先联网搜热点再生成 3 张灵感卡，点一张即定主题（卡高亮已选 + 显示已定主题），
+      //   直接点下一步剧本，绝不再出现 AI想象/二次生成；想换就再点
+      //   「换一批」或改选其他卡。已定主题（proj.idea）在两边一致显示。
+      const hasTheme = Boolean(proj.idea.trim());
+      const route = proj.topicRoute;
+      const petNames = [...new Set(proj.assets.filter((a) => a.kind === "角色" && a.name.trim()).map((a) => a.name.trim()))];
+      return (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] p-1" role="group" aria-label="主题路线">
+            <button type="button" aria-label="路线：我自己想主题" aria-pressed={route === "manual"}
+              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "manual" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
+              onClick={() => { if (route !== "manual") { patch({ topicRoute: "manual" }); setInspireHint(""); } }}>
+              我自己想主题
+            </button>
+            <button type="button" aria-label="路线：没灵感，AI帮我想" aria-pressed={route === "inspire"}
+              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "inspire" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
+              onClick={() => { if (route !== "inspire") { patch({ topicRoute: "inspire" }); setInspireHint(""); } }}>
+              没灵感，AI帮我想
+            </button>
+          </div>
+
+          {route === "manual" && (
+            <>
+              {textField("一句话主题", proj.idea, (v) => { patch({ idea: v }); syncTitleWithTheme(v, proj.idea); }, 2, "例如：小猫第一次学游泳")}
+              <button type="button" aria-label="AI想象" className={`${btnAccent} w-full py-3`}
+                disabled={!hasTheme || ideasBusy || aiBusy !== null}
+                onClick={() => void aiGenerate("topic", `围绕主题「${proj.idea.trim()}」${proj.direction ? `按「${proj.direction}」方向` : ""}给选题方向`)}>
+                {aiBusy === "topic" ? "AI 正在想…" : "AI想象"}
+              </button>
+              <p className="text-[12px] text-[var(--dim)]">
+                {hasTheme
+                  ? "点「AI想象」按这个主题出几个选题角度，选一张定选题；也可以不选，直接点下一步写剧本。打字不会自动生成。"
+                  : "先写一句主题，再点「AI想象」出选题角度；没想法就切到上面「没灵感，AI帮我想」。"}
+              </p>
+              {hasTheme && aiOptions && aiOptionsFor === proj.idea.trim() && (
+                <div className="space-y-2">
+                  {aiOptions.map((o, i) => (
+                    <button key={i} type="button" aria-label={`选方向${i + 1}`} aria-pressed={proj.topic === o.topic}
+                      className={`w-full rounded-md border p-3 text-left ${proj.topic === o.topic ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                      onClick={() => patch({ topic: o.topic, hook: o.hook })}>
+                      <p className="serif text-[15px] font-semibold">{o.topic}{i === 0 ? " · 推荐" : ""}{proj.topic === o.topic ? " · 已选" : ""}</p>
+                      <p className="mt-1 text-[13px] text-[var(--dim)]">钩子：{o.hook}</p>
+                      <p className="mt-0.5 text-[13px] text-[var(--dim)]">剧情梗概：{o.script}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {textField("选定的选题", proj.topic, (v) => patch({ topic: v }), 1, "选上面的卡，或自己写")}
+              {textField("开头钩子（前3秒）", proj.hook, (v) => patch({ hook: v }), 1)}
+              <p className="text-[12px] text-[var(--dim)]">定好主题点下一步，AI 会在剧本步自动写一段完整故事，不用在这里写。</p>
+            </>
+          )}
+
+          {route === "inspire" && (
+            <>
+              <p className="text-[12px] text-[var(--dim)]">
+                {petNames.length > 0
+                  ? `已选萌宠：${petNames.join("、")}，灵感会用它的名字。`
+                  : "还没选萌宠（第1步可跳过），灵感先用小猫/小狗泛称。"}
+              </p>
+              <div className="space-y-2">
+                <p className={labelCls}>选个方向（点方向只是选中，选好再点下面按钮开始想；也可以随机混搭）</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[{ name: "随机", desc: "13 个方向混搭出 3 个" }, ...DIRECTIONS].map((d) => (
+                    <button key={d.name} type="button" aria-label={`灵感方向 ${d.name}`} aria-pressed={inspireDir === d.name}
+                      disabled={ideasBusy}
+                      className={`rounded-md border px-2.5 py-2 text-left ${inspireDir === d.name ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                      onClick={() => {
+                        // 点方向只选中高亮，不生成、不改已定主题的方向；
+                        // 再点「AI帮我想」才开始想，方向在点卡时才存入项目。
+                        setInspireDir(d.name);
+                        setInspireHint("");
+                      }}>
+                      <span className="block text-[13px] font-medium">{d.name}</span>
+                      <span className="block text-[11px] leading-4 text-[var(--dim)]">{d.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button type="button" aria-label={ideas ? "换一批" : "AI帮我想"} className={`${btnAccent} w-full py-3`}
+                disabled={ideasBusy || aiBusy !== null}
+                onClick={() => {
+                  if (!inspireDir) {
+                    setInspireHint("先选一个方向（也可以选随机），再点「AI帮我想」开始想。");
+                    return;
+                  }
+                  setInspireHint("");
+                  void generateIdeas(inspireDir);
+                }}>
+                {ideasBusy ? "AI 先联网搜热点，再想灵感…" : ideas ? "换一批" : "AI帮我想"}
+              </button>
+              {inspireHint && (
+                <p className="text-[12px] text-[var(--accent)]" role="status">{inspireHint}</p>
+              )}
+              {ideasError && <p className="text-[12px] text-[var(--bad)]" role="alert">{ideasError}</p>}
+              {hasTheme && (
+                <div className="rounded-md border border-[var(--accent)] bg-[var(--surface)] p-3" role="status" aria-label="已定主题">
+                  <p className={labelCls}>已定主题{proj.direction ? ` · ${proj.direction}` : ""}</p>
+                  <p className="serif mt-1 text-[15px] font-semibold leading-6">{proj.idea.trim()}</p>
+                  {proj.hook.trim() && <p className="mt-0.5 text-[12px] leading-5 text-[var(--dim)]">钩子：{proj.hook.trim()}</p>}
+                  <p className="mt-1 text-[12px] text-[var(--dim)]">不用再生成，直接点下一步写剧本；想换就改选其他灵感卡，或点「换一批」。</p>
+                </div>
+              )}
+              {ideas && ideasMeta && (
+                <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3" role="status" aria-label="联网搜索依据">
+                  <p className="text-[12px] leading-5 text-[var(--dim)]">{ideasMeta.searchNote}</p>
+                  {ideasMeta.sources.length > 0 && (
+                    <p className="mt-1 text-[11px] leading-5 text-[var(--faint)]">
+                      来源：{ideasMeta.sources.map((src, i) => (
+                        <span key={src.url}>{i > 0 ? " · " : ""}<a href={src.url} target="_blank" rel="noreferrer" className="underline">{src.title}</a></span>
+                      ))}
+                    </p>
+                  )}
+                </div>
+              )}
+              {ideas && (
+                <div className="space-y-2">
+                  {ideas.map((idea) => {
+                    const selected = pickedIdea === idea.title
+                      || (proj.idea.trim() === idea.theme.trim() && proj.direction === idea.direction);
+                    return (
+                      <button key={idea.title} type="button" aria-label={`选灵感 ${idea.title}`} aria-pressed={selected}
+                        className={`w-full rounded-md border p-3 text-left ${selected ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                        onClick={() => {
+                          // 点卡即定主题：主题/方向/选题/钩子一次定好，
+                          // 直接下一步剧本，不再走 AI想象 二次生成。
+                          patch({ idea: idea.theme, direction: idea.direction, topic: idea.title, hook: idea.hook });
+                          syncTitleWithTheme(idea.theme, proj.idea);
+                          setPickedIdea(idea.title);
+                          showToast(`已定主题，方向：${idea.direction}，直接点下一步`);
+                        }}>
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="serif text-[15px] font-semibold">{idea.title}</span>
+                          <span className="shrink-0 text-[11px] text-[var(--accent)]">{idea.direction}{selected ? " · 已选" : ""}</span>
+                        </span>
+                        <span className="mt-1 block text-[13px] leading-5">{idea.theme}</span>
+                        <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">钩子：{idea.hook}</span>
+                        <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">为什么容易火：{idea.why}</span>
+                        <span className="mt-1 block text-[11px] text-[var(--faint)]">建议时长 {idea.duration} · 制作难度 {idea.difficulty}</span>
+                        {idea.basis && <span className="mt-0.5 block text-[11px] leading-4 text-[var(--accent)]">依据：{idea.basis}</span>}
+                      </button>
+                    );
+                  })}
+                  <p className="text-[11px] text-[var(--dim)]">点一张就定主题，方向一起存入项目；不满意点「换一批」，不会重复上一批。</p>
+                </div>
+              )}
+              {!ideas && !hasTheme && (
+                <p className="text-[12px] text-[var(--dim)]">选好方向点「AI帮我想」：先联网搜当前抖音热点（唱歌搜热歌榜、吐槽搜时事热梗），再出 3 张灵感卡，点一张就定主题。</p>
+              )}
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (step === 3) {
+      const hasScript = Boolean(proj.script.trim());
+      return (
+        <div className="space-y-4">
+          {aiBusy === "script" ? (
+            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-4" role="status" aria-label="剧本生成中">
+              <p className="serif text-[15px] font-semibold">AI 正在写这个故事…</p>
+              <p className="mt-1 text-[13px] text-[var(--dim)]">一段话讲清起因、经过、转折和结尾；镜头、字幕这些细节后面分镜步再拆，稍等一下。</p>
+            </div>
+          ) : (
+            <button type="button" aria-label="AI生成剧本" className={`${btnAccent} w-full py-3`}
+              disabled={aiBusy !== null || !(proj.topic.trim() || proj.idea.trim())}
+              onClick={() => void aiGenerate("script", SCRIPT_BRIEF, { preview: hasScript })}>
+              {hasScript ? "重新生成故事（先预览，不覆盖当前）" : "AI 写一段完整故事"}
+            </button>
+          )}
+          {!hasScript && aiBusy !== "script" && (proj.topic.trim() || proj.idea.trim()) && (
+            <p className="text-[12px] text-[var(--dim)]">进入这一步会自动写一段完整故事；没生成出来就点上面再试。</p>
+          )}
+          {!(proj.topic.trim() || proj.idea.trim()) && (
+            <p className="text-[12px] text-[var(--dim)]">先回上一步把主题定下来，AI 才能写故事。</p>
+          )}
+          {scriptPreview && (
+            <div className="space-y-2 rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+              <p className="serif text-[15px] font-semibold">新故事预览（还没应用）</p>
+              <pre className="whitespace-pre-wrap text-[13px] leading-relaxed">{scriptPreview.script}</pre>
+              <div className="flex gap-2">
+                <button type="button" aria-label="应用新剧本" className={`${btnAccent} flex-1 py-2.5`}
+                  onClick={() => { patch({ script: scriptPreview.script, scenes: [] }); setScriptPreview(null); showToast("已换成新故事"); }}>
+                  用这个新故事
+                </button>
+                <button type="button" aria-label="放弃新剧本" className={`${btnCls} flex-1 py-2.5`}
+                  onClick={() => setScriptPreview(null)}>
+                  不用，保留当前
+                </button>
+              </div>
+            </div>
+          )}
+          <AutoGrowTextarea label="剧本（一段完整故事，可编辑）" value={proj.script}
+            onChange={(v) => patch({ script: v })}
+            placeholder="AI 自动写的一段完整故事会出现在这里，也可以自己写。镜头、字幕这些细节后面分镜步再拆。" />
+        </div>
+      );
+    }
+
+    if (step === 4) {
+      const hasVision = Boolean(proj.vision.trim());
+      const visionStale = proj.shots.length > 0 && proj.shotsVisionSig !== visionSigOf(proj.vision);
+      return (
+        <div className="space-y-4">
+          <p className="text-[13px] leading-5 text-[var(--dim)]">
+            先想象后制作：先把做好后的视频在脑子里从头到尾看一遍——画面流、节奏停顿、情绪曲线、
+            镜头怎么走、哪里无表情自然平静哪里是表情点、声音字幕落点、结尾停在哪一帧。
+            下一步资产锁定和后面的分镜拆解都依据剧本+这份想象稿，改想象稿下游会标过期。
+          </p>
+          {aiBusy === "vision" ? (
+            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-4" role="status" aria-label="成片想象生成中">
+              <p className="serif text-[15px] font-semibold">AI 正在想象成片…</p>
+              <p className="mt-1 text-[13px] text-[var(--dim)]">想象做好后的视频从头到尾的样子，稍等一下。</p>
+            </div>
+          ) : (
+            <button type="button" aria-label="AI想象成片" className={`${btnAccent} w-full py-3`}
+              disabled={aiBusy !== null || !proj.script.trim()}
+              onClick={() => void aiGenerate("vision", VISION_BRIEF, { preview: hasVision })}>
+              {hasVision ? "重新想象成片（先预览，不覆盖当前）" : "AI 先想象成片"}
+            </button>
+          )}
+          {!hasVision && aiBusy !== "vision" && proj.script.trim() && (
+            <p className="text-[12px] text-[var(--dim)]">进入这一步会自动想象成片写成想象稿；没生成出来就点上面再试，也可以自己写。</p>
+          )}
+          {!proj.script.trim() && (
+            <p className="text-[12px] text-[var(--dim)]">先回上一步把剧本定下来，AI 才能想象成片。</p>
+          )}
+          {visionPreview && (
+            <div className="space-y-2 rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+              <p className="serif text-[15px] font-semibold">新想象稿预览（还没应用）</p>
+              <pre className="whitespace-pre-wrap text-[13px] leading-relaxed">{visionPreview.vision}</pre>
+              <div className="flex gap-2">
+                <button type="button" aria-label="应用新想象稿" className={`${btnAccent} flex-1 py-2.5`}
+                  onClick={() => { patch({ vision: visionPreview.vision }); setVisionPreview(null); showToast(proj.shots.length > 0 ? "已换成新想象稿——分镜还是按旧稿拆的，去分镜步重新拆对齐" : "已换成新想象稿，资产会按新稿再分析"); }}>
+                  用这个新想象稿
+                </button>
+                <button type="button" aria-label="放弃新想象稿" className={`${btnCls} flex-1 py-2.5`}
+                  onClick={() => setVisionPreview(null)}>
+                  不用，保留当前
+                </button>
+              </div>
+            </div>
+          )}
+          <AutoGrowTextarea label="成片想象稿（可编辑）" value={proj.vision}
+            onChange={(v) => patch({ vision: v })}
+            placeholder={aiBusy === "vision" ? "AI 正在想象成片从头到尾的样子…" : "AI 想象的成片样子会出现在这里：画面流、节奏停顿、情绪曲线、镜头怎么走、哪里无表情哪里是表情点、声音字幕落点。你也可以自己写。"} />
+          {visionStale && (
+            <p className="text-[12px] leading-5 text-[var(--bad)]">
+              想象稿已改，分镜还是按旧想象稿拆的，已复制出去的分镜图提示词/视频任务包已标过期。去第6步点「按想象稿重新拆分镜」对齐。
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    if (step === 6) {
+      const total = proj.shots.reduce((s, x) => s + x.duration, 0);
+      const visionStale = proj.shots.length > 0 && proj.shotsVisionSig !== visionSigOf(proj.vision);
+      return (
+        <div className="space-y-3">
+          {!proj.vision.trim() && (
+            <p className="text-[12px] leading-5 text-[var(--bad)]">
+              还没有成片想象稿——先回第4步成片想象把成片想象出来，分镜按想象稿拆才统一。
+              <button type="button" aria-label="去成片想象步" className="ml-1 text-[var(--accent)] underline" onClick={() => goStep(4)}>去第4步</button>
+            </p>
+          )}
+          {visionStale && (
+            <p className="text-[12px] leading-5 text-[var(--bad)]">
+              想象稿已改，分镜还是按旧想象稿拆的，已复制出去的分镜图提示词/视频任务包已标过期。点下面「按想象稿重新拆分镜」对齐。
+            </p>
+          )}
+          <button type="button" aria-label="AI按剧本拆分镜" className={`${btnAccent} w-full py-3`}
+            disabled={aiBusy !== null || !proj.script.trim()}
+            onClick={() => void aiGenerate("storyboard",
+              proj.vision.trim()
+                ? "按上下文已有的成片想象稿拆分镜：想象稿原样抄回不要改，分镜严格照想象稿的时间段、画面流、切镜点和表情点拆。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；表情克制，大多数镜无表情自然状态"
+                : "先想象后制作：先想象做好后的成片从头到尾的样子写成成片想象稿，再按想象稿拆分镜。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；表情克制，大多数镜无表情自然状态，只在转折/笑点处写表情",
+              { keepVision: Boolean(proj.vision.trim()) })}>
+            {aiBusy === "storyboard" ? "AI 正在想象成片并拆分镜…" : proj.shots.length > 0 ? "按想象稿重新拆分镜" : proj.vision.trim() ? "按想象稿拆分镜" : "先想象成片，再拆分镜"}
+          </button>
+          {proj.shots.length > 0 && (
+            <>
+              <p className="text-[12px] text-[var(--dim)]">共 {proj.shots.length} 镜 · 约 {total} 秒 · 分 {groupShots(proj.shots).length} 组生成视频（单组最长30秒）</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" aria-label="AI一键补神态" className={`${btnCls} py-2.5`}
+                  disabled={aiBusy !== null}
+                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态：先判断每镜需不需要表情，大多数镜写无表情自然状态，只在转折/笑点/高潮处写具体表情、强度低克制真实，不改剧情、动作和运镜")}>
+                  {aiBusy === "expression" ? "AI 正在补神态…" : proj.shots.some((s) => !s.expression.trim()) ? `AI一键补神态（${proj.shots.filter((s) => !s.expression.trim()).length}镜）` : "AI 重写神态（不改剧情）"}
+                </button>
+                <button type="button" aria-label="AI按每镜动作重写运镜" className={`${btnCls} py-2.5`}
+                  disabled={aiBusy !== null}
+                  onClick={() => void aiGenerate("camera", "只重写已有分镜的景别/机位和运镜：结合每镜动作、神态强度、场景、时长选不同的运镜，情绪高潮镜近景或面部特写，写清方向速度、焦点和结尾落点，不改剧情和动作")}>
+                  {aiBusy === "camera" ? "AI 正在设计运镜…" : "AI 按每镜动作重写运镜"}
+                </button>
+              </div>
+              {proj.shots.some((s) => !s.expression.trim()) && (
+                <p className="text-[12px] leading-5 text-[var(--bad)]">
+                  有 {proj.shots.filter((s) => !s.expression.trim()).length} 镜还没填神态——无表情也要写明「无表情，自然状态」，不然生成时不知道这一镜该不该有表情。点「AI一键补神态」，或在下面逐镜手填。
+                </p>
+              )}
+            </>
+          )}
+          {proj.shots.map((shot, i) => (
+            <div key={shot.id} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+              <div className="flex items-baseline gap-2">
+                <p className="serif shrink-0 text-[15px] font-semibold">镜{i + 1}</p>
+                <span className="shrink-0 text-[12px] text-[var(--dim)]">{shot.duration}秒</span>
+                {!shot.expression.trim() && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">神态待补</span>}
+                {isCalmShot(shot) && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--dim)]">无表情·自然状态</span>}
+                {shot.needsConfirm && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">动作已改，分镜图待确认</span>}
+                <span className="flex-1" />
+                <button type="button" aria-label={`上移镜${i + 1}`} className="px-1 text-[var(--dim)]" disabled={i === 0}
+                  onClick={() => { const shots = [...proj.shots]; [shots[i - 1], shots[i]] = [shots[i]!, shots[i - 1]!]; patch({ shots }); }}>↑</button>
+                <button type="button" aria-label={`下移镜${i + 1}`} className="px-1 text-[var(--dim)]" disabled={i === proj.shots.length - 1}
+                  onClick={() => { const shots = [...proj.shots]; [shots[i + 1], shots[i]] = [shots[i]!, shots[i + 1]!]; patch({ shots }); }}>↓</button>
+                <button type="button" aria-label={`删除镜${i + 1}`} className="px-1 text-[var(--bad)]"
+                  onClick={() => patch({ shots: proj.shots.filter((s) => s.id !== shot.id) })}>删</button>
+              </div>
+              {shot.shotSize && <p className="mt-0.5 text-[12px] leading-5 text-[var(--dim)]">{shot.shotSize}</p>}
+              <div className="mt-2 space-y-2">
+                {textField("画面动作", shot.action, (v) => updateShot(shot.id, { action: v }), 2)}
+                {textField("神态（无表情，或情绪·强度·具体动作）", shot.expression, (v) => updateShot(shot.id, { expression: v }), 3, "大多数镜写：无表情，自然状态：眼神放松、呼吸平稳，专注做事不刻意做表情。只有转折/笑点处写表情，如：情绪：好奇（强度2/5）；面部：瞳孔放大、头向左歪约15度、胡须前探；身体：身体微微前倾；变化：开镜无表情，听见动静时抬头转好奇。克制真实，不要夸张。")}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className={labelCls}>时长(秒)</label>
+                    <input aria-label="时长秒" type="number" min={5} max={30} className={`${inputCls} mt-1`} value={shot.duration}
+                      onChange={(e) => updateShot(shot.id, { duration: Math.max(1, Number(e.target.value) || 1) })} />
+                  </div>
+                  <div className="col-span-2">{textField("景别/机位", shot.shotSize, (v) => updateShot(shot.id, { shotSize: v }))}</div>
+                </div>
+                {textField("运镜（方向速度 · 焦点 · 停在哪）", shot.camera, (v) => updateShot(shot.id, { camera: v }), 2, "如：低机位贴地缓推、缓停收尾，从中景推到近景，焦点锁在鼻尖，最后停在脸部占画面大半")}
+                {textField("所用场景", shot.scene, (v) => updateShot(shot.id, { scene: v }))}
+                {textField("字幕（后期加）", shot.subtitle, (v) => updateShot(shot.id, { subtitle: v }))}
+                <details>
+                  <summary className="cursor-pointer text-[12px] text-[var(--dim)]">声音与衔接</summary>
+                  <div className="mt-2 space-y-2">
+                    {textField("宠物叫声/环境声", shot.sound, (v) => updateShot(shot.id, { sound: v }))}
+                    {textField("与下一镜怎么衔接（顺运镜，或在自然点切镜）", shot.continuity, (v) => updateShot(shot.id, { continuity: v }), 2)}
+                  </div>
+                </details>
+              </div>
+            </div>
+          ))}
+          <button type="button" aria-label="添加一镜" className={`${btnCls} w-full py-2.5`}
+            onClick={() => patch({ shots: [...proj.shots, mkShot({})] })}>＋ 添加一镜</button>
+        </div>
+      );
+    }
+
+    if (step === 5) {
+      const pendingGen = proj.assets.filter((a) => !a.imageId && a.candidates.length === 0);
+      const awaitingPick = proj.assets.filter((a) => !a.imageId && a.candidates.length > 0).length;
+      const reusableAssets = proj.assets
+        .map((a) => ({ a, matches: reuseMatchesFor(a) }))
+        .filter((x) => x.matches.length > 0);
+      return (
+        <div className="space-y-3">
+          <p className="text-[13px] leading-5 text-[var(--dim)]">
+            这一步是定素材（成片想象之后、分镜拆解之前）：AI 依据剧本+上一步的成片想象稿自动分析角色/场景/道具建卡，
+            并优先检查之前项目有没有可复用的锁定资产——同一萌宠/场景/道具复用旧图，
+            你的萌宠宇宙里同一事物一直保持一致。自动匹配发现可复用的会在资产卡上提示，
+            你选「复用这个」确认后才复制进本项目，不会自动套用；你也可以点每张卡上的「从宇宙库选」，
+            自己从库里手动挑一件填入这张卡；不用就生成新的或自己上传。
+            生图会结合剧本和想象稿上下文定样子——剧情需要什么就生成什么（要真校车就生成真校车，不会生成玩具模型）。
+            生成图不满意，在卡上写「增强提示词」说明想要的样子或改哪里，AI 融合后再生成。
+            角色图只有角色、场景图只有空场景（不会出现萌宠）、道具图只有道具，融合等到分镜图步。
+            全部锁定后，在页面最后保存/导出，再下一步拆分镜。
+          </p>
+          {aiBusy === "extract" && (
+            <p className="text-[13px] text-[var(--accent)]">AI 正在依据剧本+想象稿分析角色/场景/道具…</p>
+          )}
+          {reuseChecking && universeAssets.length > 0 && (
+            <p className="text-[13px] text-[var(--accent)]">正在检查之前的资产有没有可复用的…</p>
+          )}
+          {reusableAssets.length > 0 && (
+            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+              <p className="serif text-[15px] font-semibold">发现可复用资产（{reusableAssets.length} 项）</p>
+              <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+                {reusableAssets.map((x) => `「${x.a.name}」可复用《${x.matches[0]!.uni.projectTitle}》的 ${x.matches[0]!.uni.code}「${x.matches[0]!.uni.name}」`).join("；")}。
+                在下面对应资产卡里选「复用这个」并确认，就会把图复制进本项目锁定；不用就点「不用，生成新的」。
+                也可以点对应资产卡上的「从宇宙库选」，自己从库里手动挑。
+              </p>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button type="button" aria-label="一键生成全部待生成资产" className={`${btnAccent} flex-1 py-3`}
+              disabled={batchGen !== null || aiBusy === "extract" || pendingGen.length === 0}
+              onClick={() => void generateAllAssets()}>
+              {batchGen
+                ? `正在生成 ${batchGen.done}/${batchGen.total} 项（同时${BATCH_CONCURRENCY}项，其余排队）…`
+                : pendingGen.length > 0
+                  ? `一键生成全部（${pendingGen.length}项，每项2张）`
+                  : "没有待生成的资产"}
+            </button>
+            {batchGen ? (
+              <button type="button" aria-label="停止一键生成" className={`${btnCls} py-3`}
+                onClick={() => { batchCancelRef.current = true; showToast("正在生成的这几项跑完就停，排队的不再开始"); }}>
+                停止
+              </button>
+            ) : (
+              <button type="button" aria-label="重新分析资产" className={`${btnCls} py-3`}
+                disabled={aiBusy !== null || !proj.script.trim()}
+                onClick={() => void aiGenerate("extract", "结合剧本和成片想象稿，分析其中的全部角色、场景、道具，只提取还没有建卡的")}>
+                {aiBusy === "extract" ? "分析中…" : "重新分析"}
+              </button>
+            )}
+          </div>
+          {awaitingPick > 0 && !batchGen && (
+            <p className="text-[12px] text-[var(--dim)]">有 {awaitingPick} 项已有候选图，选1张锁定即可，不用重新生成。</p>
+          )}
+          {proj.assets.map((asset, ai) => {
+            const locked = imgOf(asset.imageId);
+            const genKey = `asset:${asset.id}`;
+            const code = assetCode(asset, ai);
+            const lockedEntry = assetEntries().find((e) => e.code === code && e.img.id === asset.imageId);
+            const reuseMatches = reuseMatchesFor(asset);
+            // 已锁定候选区默认折叠（说明+候选大图太占位置），手动展开或
+            // 点重新生成/上传/从宇宙库选才展开；未锁定正常展开选图。
+            const candidatesExpanded = !locked || expandedAssetIds.has(asset.id);
+            const candidateBusy = genBusyKeys.has(genKey);
+            const candidateFailed = slotsByKey[genKey]?.some((s) => s.status === "fail") ?? false;
+            const showCandidateToggle = Boolean(locked) && (candidatesExpanded || asset.candidates.length > 0 || candidateBusy || candidateFailed);
+            return (
+              <div key={asset.id} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 rounded bg-[var(--surface)] px-1.5 py-1 text-[12px] font-medium">{code}</span>
+                  <select aria-label="资产类型" className="rounded-md border border-[var(--border)] bg-[var(--paper)] px-2 py-2 text-[13px]"
+                    value={asset.kind} onChange={(e) => updateAsset(asset.id, { kind: e.target.value as Asset["kind"] })}>
+                    <option value="角色">角色</option>
+                    <option value="场景">场景</option>
+                    <option value="道具">道具</option>
+                  </select>
+                  <input aria-label="资产名称" className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[14px]"
+                    value={asset.name} placeholder="名称"
+                    onChange={(e) => updateAsset(asset.id, { name: e.target.value })} />
+                  {locked
+                    ? <span className="text-[12px] text-[var(--ok)]">已锁定</span>
+                    : <span className="text-[12px] text-[var(--bad)]">未锁定</span>}
+                  <button type="button" aria-label={`删除资产 ${asset.name}`} className="px-1 text-[var(--bad)]"
+                    onClick={() => patch({ assets: proj.assets.filter((a) => a.id !== asset.id) })}>删</button>
+                </div>
+                {reuseMatches.length > 0 && (
+                  <div className="mt-2 rounded-md border border-[var(--accent)] bg-[var(--surface)] p-2.5">
+                    <p className="text-[13px] font-semibold">发现可复用资产</p>
+                    <p className="mt-0.5 text-[11px] leading-4 text-[var(--dim)]">
+                      之前锁定的同一{asset.kind}可以直接复用，保持宇宙一致；选了并确认才复制进本项目，不会自动套用。
+                    </p>
+                    <div className="mt-2 space-y-2">
+                      {reuseMatches.map((m) => (
+                        <div key={m.uni.key} className="flex gap-2">
+                          <button type="button" aria-label={`查看可复用资产 ${m.uni.name}`} className="shrink-0" onClick={() => setLightbox(m.uni.img)}>
+                            <img src={m.uni.img.url} alt={`${m.uni.kind} ${m.uni.name}`} className="h-20 w-16 rounded-md object-cover" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px]">
+                              {m.score >= 85 && <span className="mr-1 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--on-accent)]">推荐复用</span>}
+                              {m.uni.code}「{m.uni.name}」
+                            </p>
+                            <p className="mt-0.5 text-[11px] leading-4 text-[var(--dim)]">
+                              {m.uni.key.startsWith("self:") ? "本项目第1步已选" : `来自《${m.uni.projectTitle}》（p${m.uni.projectId}）`} · {m.reason}
+                            </p>
+                            <p className="break-all text-[10px] leading-4 text-[var(--faint)]">原文件：{m.uni.sourcePath}</p>
+                            <button type="button" aria-label={`复用 ${m.uni.name} 到 ${asset.name}`}
+                              className={`${btnAccent} mt-1.5 px-3 py-1.5 text-[12px]`}
+                              disabled={reuseBusyKey !== null}
+                              onClick={() => askReuseAsset(asset, m.uni)}>
+                              {reuseBusyKey === m.uni.key ? "复制中…" : "复用这个"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <button type="button" aria-label={`不用复用 ${asset.name} 生成新的`}
+                      className={`${btnCls} mt-2 px-3 py-1.5 text-[12px]`}
+                      onClick={() => dismissReuseFor(asset, reuseMatches)}>
+                      不用，生成新的
+                    </button>
+                  </div>
+                )}
+                {locked && (
+                  <button type="button" aria-label="查看锁定图" className="mt-2 block" onClick={() => setLightbox(locked)}>
+                    <img src={locked.url} alt={`${asset.kind} ${asset.name}`} className="max-h-56 w-full rounded-md object-cover" />
+                  </button>
+                )}
+                {locked && asset.reusedFrom && (
+                  <p className="mt-1.5 break-all text-[11px] leading-4 text-[var(--dim)]">
+                    已复用自《{asset.reusedFrom.projectTitle}》（p{asset.reusedFrom.projectId}）{asset.reusedFrom.code}「{asset.reusedFrom.name}」，
+                    复制：{asset.reusedFrom.sourcePath} → {lockedEntry?.fullPath ?? projectDir(projectId) + assetRelativePath(asset.kind, code, asset.name)}
+                    （独立副本，源项目删除不影响本项目；保存时助手会把文件复制进本项目目录）
+                  </p>
+                )}
+                {lockedEntry && (
+                  <p className="mt-1.5 break-all text-[11px] leading-4 text-[var(--dim)]">
+                    {code} 将保存为：{lockedEntry.fullPath}
+                  </p>
+                )}
+                {lockedEntry && diskSavedLoaded && (() => {
+                  const prog = saveProgress?.items.find((i) => i.code === lockedEntry.code);
+                  if (isEntrySaved(lockedEntry) || prog?.status === "已存") {
+                    return <p className="mt-1 text-[11px] text-[var(--ok)]">✓ 已存入助手电脑</p>;
+                  }
+                  if (prog && (prog.status === "落盘中" || prog.status === "上传中" || prog.status === "等待")) {
+                    return <p className="mt-1 text-[11px] text-[var(--accent)]">后台保存中：{prog.status}{prog.note ? `（${prog.note}）` : ""}…</p>;
+                  }
+                  if (prog?.status === "失败") {
+                    return <p className="mt-1 text-[11px] text-[var(--bad)]">保存失败{prog.note ? `：${prog.note}` : ""}，到页面最后再点一次补存</p>;
+                  }
+                  return <p className="mt-1 text-[11px] text-[var(--accent)]">待存：锁定后会自动后台存入助手电脑</p>;
+                })()}
+                <div className="mt-2 flex gap-2">
+                  <button type="button" aria-label={`AI生成${asset.name}资产图`}
+                    className="min-w-0 flex-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-1.5 py-2 text-[12px] font-medium text-[var(--on-accent)] disabled:opacity-50"
+                    disabled={genBusyKeys.has(genKey) || batchGen !== null} onClick={() => askGenerateAsset(asset)}>
+                    {genBusyKeys.has(genKey)
+                      ? batchGen ? "生成中…" : `生成中 ${genElapsed}秒…`
+                      : batchGen?.queue.includes(asset.id)
+                        ? "排队中…"
+                        : asset.candidates.length > 0 ? "重新生成2张" : asset.kind === "角色" ? "AI三视图2张" : "AI生成2张"}
+                  </button>
+                  <button type="button" aria-label={`上传${asset.name}图片`}
+                    className="min-w-0 flex-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--paper)] px-1.5 py-2 text-[12px]"
+                    disabled={uploading !== null} onClick={() => { expandAssetCandidates(asset.id); pickFile({ kind: "asset", id: asset.id }); }}>
+                    自己上传
+                  </button>
+                  <button type="button" aria-label={`从萌宠宇宙库为${asset.name || code}手动选图`}
+                    className="min-w-0 flex-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--paper)] px-1.5 py-2 text-[12px]"
+                    disabled={reuseBusyKey !== null} onClick={() => openUniverseLibrary(asset)}>
+                    从宇宙库选（{universeAssets.filter((u) => u.kind === asset.kind).length}）
+                  </button>
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input {...FIELDS.aiStage.brief} aria-label={`增强提示词 ${asset.name || code}`}
+                    className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[13px]"
+                    value={asset.enhancePrompt}
+                    placeholder={asset.kind === "场景" ? "增强提示词：想要的样子/改哪里，如：换成黄昏暖光、加一扇落地窗" : asset.kind === "角色" ? "增强提示词：想要的样子/改哪里，如：背景换成浅粉色、光线更柔和" : "增强提示词：想要的样子/改哪里，如：换成红色、材质改成木头"}
+                    onChange={(e) => updateAsset(asset.id, { enhancePrompt: e.target.value })} />
+                  <button type="button" aria-label={`按增强词生成${asset.name || code}`}
+                    className="shrink-0 whitespace-nowrap rounded-md border border-[var(--accent)] px-3 py-2 text-[12px] font-medium text-[var(--accent)] disabled:opacity-50"
+                    disabled={!asset.enhancePrompt.trim() || enhancingId !== null || genBusyKeys.has(genKey) || batchGen !== null}
+                    onClick={() => void generateAssetEnhanced(asset)}>
+                    {enhancingId === asset.id ? "AI 融合中…" : genBusyKeys.has(genKey) ? "生成中…" : "按增强词生成2张"}
+                  </button>
+                </div>
+                {(asset.enhanceLog ?? []).length > 0 && (
+                  <div className="mt-1.5 space-y-0.5">
+                    {(asset.enhanceLog ?? []).slice(0, 3).map((log, li) => (
+                      <p key={`${log.at}-${li}`} className="text-[11px] leading-4 text-[var(--dim)]">
+                        增强记录{log.at ? ` ${new Date(log.at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}：「{log.text}」→ 生成{log.imageIds.length}张
+                      </p>
+                    ))}
+                  </div>
+                )}
+                {showCandidateToggle && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <p className="min-w-0 flex-1 text-[12px] text-[var(--dim)]">
+                      已锁定 · 候选{asset.candidates.length}张{candidateBusy ? " · 生成中…" : candidateFailed ? " · 有生成失败" : ""}
+                    </p>
+                    <button type="button"
+                      aria-label={candidatesExpanded ? `收起${code}候选图` : `展开${code}候选图`}
+                      aria-expanded={candidatesExpanded}
+                      className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-1.5 text-[12px]"
+                      onClick={() => candidatesExpanded ? collapseAssetCandidates(asset.id) : expandAssetCandidates(asset.id)}>
+                      {candidatesExpanded ? "收起" : "展开"}
+                    </button>
+                  </div>
+                )}
+                {candidatesExpanded && candidateGrid({
+                  genKey,
+                  candidateIds: asset.candidates,
+                  selectedId: asset.imageId,
+                  selectLabel: "选这张锁定",
+                  onSelect: (id) => {
+                    // 换成自己生成的图就不再是复用副本，清掉来源记录。
+                    // 锁定后候选区自动折叠，不占位置。
+                    updateAsset(asset.id, { imageId: id, reusedFrom: null });
+                    collapseAssetCandidates(asset.id);
+                    showToast(asset.kind === "角色" ? "三视图已锁定，进图片库" : "已锁定，进图片库");
+                  },
+                  onRetry: (v) => void retrySlot(genKey, v, (ids) => updateAsset(asset.id, { candidates: [...new Set([...ids, ...asset.candidates])] })),
+                })}
+              </div>
+            );
+          })}
+          <button type="button" aria-label="添加资产卡" className={`${btnCls} w-full py-2.5`}
+            onClick={() => patch({ assets: [...proj.assets, mkAsset({ kind: "道具" })] })}>＋ 添加资产卡</button>
+          <div className="space-y-2 border-t border-[var(--border)] pt-3">
+            <p className="text-[13px] leading-5 text-[var(--dim)]">
+              资产一锁定就后台自动存入助手电脑（原图直存、不用等全部锁完），选定的图进图片库，未选的候选不进。素材写入助手电脑目录
+              <span className="break-all text-[var(--text)]"> {projectDir(projectId)}</span>，
+              其中复用的资产会从源项目目录复制到本项目目录（清单里写清源→目标，独立副本不是引用），
+              分镜图提示词会按编号引用这些文件；也可以导出资产包 zip 自己交接。
+              按钮括号里是待存张数，只补还没存入助手电脑的、已存的不重复交；全部存好按钮变灰，换图或新锁定后会自动后台补存。
+            </p>
+            <div className="flex gap-2">
+              {(() => {
+                const lockedCount = assetEntries().length;
+                const pendingCount = pendingAssetEntries().length;
+                const allSaved = diskSavedLoaded && lockedCount > 0 && pendingCount === 0;
+                return (
+                  <button type="button" aria-label="准备锁定资产并交给助手保存"
+                    className={allSaved
+                      ? "flex-1 rounded-md bg-[var(--surface)] px-4 py-3 text-[13px] font-medium text-[var(--faint)]"
+                      : `${btnAccent} flex-1 py-3`}
+                    disabled={savingDisk !== null || !diskSavedLoaded || lockedCount === 0 || pendingCount === 0}
+                    onClick={() => void saveToDisk("assets")}>
+                    {savingDisk?.which === "assets"
+                      ? `${savingDisk.phase} ${savingDisk.done}/${savingDisk.total}…`
+                      : !diskSavedLoaded
+                        ? "保存待存资产（读取保存状态…）"
+                        : allSaved
+                          ? "已全部存入助手电脑"
+                          : `立即保存待存资产（待存${pendingCount}张）`}
+                  </button>
+                );
+              })()}
+              <button type="button" aria-label="导出资产包zip" className={`${btnCls} py-3`}
+                disabled={assetEntries().length === 0} onClick={() => void exportMaterialZip("assets")}>
+                导出资产包 zip
+              </button>
+            </div>
+            {saveProgress && saveProgress.items.length > 0 && (
+              <div className="space-y-1.5" aria-label="存图进度">
+                <div className="flex items-center justify-between text-[12px] text-[var(--dim)]">
+                  <span>{saveProgress.phase}</span>
+                  <span>{saveProgress.items.filter((i) => i.status === "已存").length}/{saveProgress.items.length} 张</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
+                  <div className="h-full rounded-full bg-[var(--accent)] transition-all duration-500"
+                    style={{ width: `${Math.round(saveProgress.items.filter((i) => i.status === "已存").length / saveProgress.items.length * 100)}%` }} />
+                </div>
+                <ul className="space-y-0.5">
+                  {saveProgress.items.map((i) => (
+                    <li key={i.code} className="flex items-baseline justify-between gap-2 text-[12px]">
+                      <span className="min-w-0 truncate">{i.code} {i.name}</span>
+                      <span className={i.status === "已存" ? "shrink-0 text-[var(--ok)]"
+                        : i.status === "失败" ? "shrink-0 text-[var(--bad)]" : "shrink-0 text-[var(--accent)]"}>
+                        {i.status === "已存" ? "✓ 已存" : i.status}{i.note && i.status !== "已存" ? `（${i.note}）` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (step === 7) {
+      const doneCount = proj.shots.filter((s, i) => shotDoneAt(s, i)).length;
+      const checking = kfCheck?.projectId === projectId && kfCheck.status === "checking";
+      const checkFailed = kfCheck?.projectId === projectId && kfCheck.status === "failed";
+      return (
+        <div className="space-y-3">
+          <p className="text-[13px] leading-5 text-[var(--dim)]">
+            每镜复制提示词到旁聊图生图（提示词只引用助手电脑里的素材文件、不复述参考图描述），
+            选定后助手直接把分镜图存到助手电脑目录的 keyframes/ 下面，不用再上传回这里，也不用手动标记：
+            每次进来自动检测目录里有没有这镜的图，有就自动折叠。前提是资产步已点「准备并交给助手保存」
+            且助手确认落盘（或你已把资产包 zip 给了助手），旁聊才能读到素材文件。
+            每镜提示词带神态字段：身份（毛色配饰眼色）照参考图锁死，表情眼神嘴型必须按神态变；
+            2张选1：无表情镜看自然真实，表情点镜看表情到位但克制，再看一致性。
+          </p>
+          {proj.shots.some((s) => !s.expression.trim()) && (
+            <p className="text-[12px] leading-5 text-[var(--bad)]">
+              有 {proj.shots.filter((s) => !s.expression.trim()).length} 镜还没填神态，提示词里会提醒助手按动作演表情——
+              建议先回第6步点「AI一键补神态」再生成（无表情镜会写明自然状态）。
+            </p>
+          )}
+          {proj.shots.length > 0 && (
+            <div className="flex items-center gap-2">
+              <p className="text-[12px] text-[var(--dim)]">
+                {checking && kfCheck?.present
+                  ? `分镜图已保存 ${doneCount}/${proj.shots.length} 镜（后台检测未保存的镜，可直接复制）`
+                  : checking
+                    ? "正在检测已保存的分镜图…（可直接复制提示词，不用等）"
+                    : checkFailed && kfCheck?.present
+                    ? `分镜图已保存 ${doneCount}/${proj.shots.length} 镜（本次检测没成功，按上次检测结果）`
+                    : checkFailed
+                      ? "检测没成功，下面先按之前的标记显示，点「重新检测」再试"
+                      : `分镜图已保存 ${doneCount}/${proj.shots.length} 镜`}
+              </p>
+              <span className="flex-1" />
+              <button type="button" aria-label="重新检测已保存的分镜图" className={btnCls}
+                disabled={checking || !projectId}
+                onClick={() => { if (projectId) void runKeyframeCheck(projectId, true); }}>
+                {checking ? "检测中…" : "重新检测"}
+              </button>
+            </div>
+          )}
+          {proj.shots.length === 0 && <p className="py-6 text-center text-[13px] text-[var(--dim)]">还没有分镜，先回第6步拆分镜。</p>}
+          {proj.shots.map((shot, i) => {
+            const refs = lockedRefsForShot(shot);
+            const done = shotDoneAt(shot, i);
+            const legacyImg = imgOf(shot.keyframeImageId);
+            const code = shotCode(shot, i);
+            const expanded = !done || expandedKfShots.has(shot.id);
+            if (!expanded) {
+              return (
+                <div key={shot.id} id={`kf-shot-${shot.id}`}
+                  className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2">
+                  <p className="serif text-[14px] font-semibold">{code} 镜{i + 1}</p>
+                  <span className="text-[12px] text-[var(--ok)]">已保存</span>
+                  {shot.needsConfirm && <span className="text-[12px] text-[var(--bad)]">动作改过待确认</span>}
+                  <span className="flex-1" />
+                  <button type="button" aria-label={`展开镜${i + 1}分镜图详情`} className={btnCls}
+                    onClick={() => setExpandedKfShots((prev) => new Set(prev).add(shot.id))}>
+                    展开
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div key={shot.id} id={`kf-shot-${shot.id}`} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <div className="flex items-baseline gap-2">
+                  <p className="serif text-[15px] font-semibold">{code} 镜{i + 1} <span className="text-[12px] font-normal text-[var(--dim)]">{shot.duration}秒 · {shot.shotSize}</span></p>
+                  <span className="flex-1" />
+                  {done
+                    ? <span className="shrink-0 text-[12px] text-[var(--ok)]">已保存</span>
+                    : <span className="shrink-0 text-[12px] text-[var(--bad)]">待生成</span>}
+                  {done && (
+                    <button type="button" aria-label={`收起镜${i + 1}分镜图详情`} className={btnCls}
+                      onClick={() => setExpandedKfShots((prev) => { const n = new Set(prev); n.delete(shot.id); return n; })}>
+                      收起
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 text-[13px]">{shot.action}</p>
+                {shot.expression.trim()
+                  ? <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">神态：{shot.expression.trim()}</p>
+                  : <p className="mt-1 text-[12px] text-[var(--bad)]">神态未填——回第6步补神态（无表情也要写明自然状态）。</p>}
+                {keyframeStale(shot, i)
+                  ? <p className="mt-1 text-[12px] leading-5 text-[var(--bad)]">已复制的提示词已过期：分镜改过，旧版和现在的分镜对不上，重新复制下面这份最新版再生成。</p>
+                  : proj.promptSigs.keyframe[shot.id]
+                    ? <p className="mt-1 text-[12px] text-[var(--ok)]">已复制的提示词与当前分镜一致（签名 {shotSig(shot, i)}）。</p>
+                    : null}
+                {shot.needsConfirm && <p className="mt-1 text-[12px] text-[var(--bad)]">动作改过，已保存的分镜图可能对不上，建议重新复制提示词生成。</p>}
+                <div className="mt-2 space-y-1">
+                  <p className="text-[11px] text-[var(--dim)]">需参考的素材文件：</p>
+                  {refs.length === 0 && <p className="text-[11px] text-[var(--bad)]">无（先去资产步锁定图片并交给助手保存，或导出资产包给助手）</p>}
+                  {refs.map((r, ri) => (
+                    <p key={ri} className="flex items-center gap-1.5 text-[11px] leading-4">
+                      <img src={r.img.url} alt={r.label} className="h-6 w-5 shrink-0 rounded-sm object-cover" />
+                      <span className="break-all"><b>{r.code}</b> {r.label}：{r.path}</span>
+                    </p>
+                  ))}
+                </div>
+                {legacyImg && (
+                  <button type="button" aria-label="查看分镜图" className="mt-2 block" onClick={() => setLightbox(legacyImg)}>
+                    <img src={legacyImg.url} alt={`镜${i + 1}分镜图`} className="max-h-64 w-full rounded-md object-cover" />
+                  </button>
+                )}
+                <p className="mt-1.5 break-all text-[11px] leading-4 text-[var(--dim)]">
+                  {code} {done ? "已保存为" : "选定后助手保存为"}：{keyframePathOf(shot, i)}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" aria-label={`复制镜${i + 1}分镜图生成提示词`} className={btnAccent}
+                    disabled={!shot.action.trim() || !shot.expression.trim()}
+                    onClick={() => void copyKeyframePrompt(shot, i)}>
+                    {!shot.action.trim() || !shot.expression.trim()
+                      ? "先补动作和神态再复制"
+                      : keyframeStale(shot, i)
+                        ? "重新复制提示词（旧版已过期）"
+                        : done ? "重新复制提示词（重做这镜）" : "复制分镜图生成提示词"}
+                  </button>
+                </div>
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-[12px] text-[var(--dim)]">提示词内容</summary>
+                  <pre className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--dim)]">{keyframePrompt(shot, i)}</pre>
+                </details>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (step === 8) {
+      const groups = groupShots(proj.shots);
+      const issues = consistencyIssues();
+      const errors = issues.filter((x) => x.level === "error");
+      const warnings = issues.filter((x) => x.level === "warn");
+      const staleGroups = groups.filter((g) => videoStale(g.group)).map((g) => g.group);
+      return (
+        <div className="space-y-3">
+          <p className="text-[13px] leading-5 text-[var(--dim)]">
+            空间里不能直接生成视频。每组一键复制任务包到旁聊：任务包带成片想象稿、按 0–10秒、10–20秒这样的长镜时间段写每一镜，
+            整组一次生成一条视频（单组最长30秒），长镜为主能一镜到底就一镜到底，分镜图只是每段的参考图。
+            分镜图是否齐全按进这步时自动检测 keyframes/ 目录的结果算（缺哪镜组卡上会标）。成片传回来归档。
+          </p>
+          {proj.shots.length > 0 && (
+            <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+              <p className="text-[13px] leading-5">
+                {proj.shots.some((x) => !x.expression.trim())
+                  ? `有 ${proj.shots.filter((x) => !x.expression.trim()).length} 镜还没填神态——无表情也要写明「无表情，自然状态」，先点下面补神态再复制任务包。`
+                  : proj.shots.some((x) => !x.camera.trim())
+                    ? "有镜头的运镜还是旧版简写（只有「推近/跟拍」这类）。点下面让 AI 结合每镜动作、神态和场景逐镜重写运镜，剧情和动作不动，任务包立刻变新版。"
+                    : "每镜运镜和神态都已单独设计，任务包里有想象稿、运镜行和「表情表演」段（无表情段自然平静、表情点克制真实）。不满意可以让 AI 换一版，剧情和动作不动。"}
+              </p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button type="button" aria-label="AI一键补神态" className={`${btnAccent} py-2.5`}
+                  disabled={aiBusy !== null}
+                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态：逐镜写清情绪、强度、具体面部动作和身体语言，情绪高潮镜改近景或面部特写，不改剧情、动作和运镜")}>
+                  {aiBusy === "expression" ? "AI 正在补神态…" : "AI一键补神态"}
+                </button>
+                <button type="button" aria-label="AI重写全部运镜" className={`${btnCls} py-2.5`}
+                  disabled={aiBusy !== null}
+                  onClick={() => void aiGenerate("camera", "只重写已有分镜的景别/机位和运镜：结合每镜动作、神态强度、场景、时长选不同的运镜，情绪高潮镜近景或面部特写，写清方向速度、焦点和结尾落点，不改剧情和动作")}>
+                  {aiBusy === "camera" ? "AI 正在设计运镜…" : "AI 按每镜动作重写运镜"}
+                </button>
+              </div>
+            </div>
+          )}
+          {proj.shots.length > 0 && (
+            <div className={`rounded-md border bg-[var(--paper)] p-3 ${errors.length > 0 ? "border-[var(--bad)]" : "border-[var(--border)]"}`}>
+              <p className="serif text-[15px] font-semibold">
+                一致性自检{errors.length > 0 ? `：${errors.length} 处不一致，先修再复制` : "通过"}
+              </p>
+              <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+                任务包由分镜表派生：{proj.shots.length} 镜 · 共 {proj.shots.reduce((s, x) => s + x.duration, 0)} 秒 ·
+                神态/字幕/声音/资产编号逐镜引用分镜原文。
+                {staleGroups.length > 0 && `第 ${staleGroups.join("、")} 组已复制的任务包已过期（分镜改过），下面预览已是新版，重新复制才算数。`}
+              </p>
+              {errors.map((x, i) => (
+                <p key={`e${i}`} className="mt-1 text-[12px] leading-5 text-[var(--bad)]">✕ {x.text}</p>
+              ))}
+              {warnings.map((x, i) => (
+                <p key={`w${i}`} className="mt-1 text-[12px] leading-5 text-[var(--dim)]">· {x.text}</p>
+              ))}
+              {errors.length === 0 && warnings.length === 0 && (
+                <p className="mt-1 text-[12px] text-[var(--ok)]">镜数、时长、神态、字幕、声音、资产编号全部对齐，可以复制任务包。</p>
+              )}
+            </div>
+          )}
+          {groups.length === 0 && <p className="py-6 text-center text-[13px] text-[var(--dim)]">还没有分镜，先回第6步。</p>}
+          {groups.map((g) => {
+            const status = proj.groupStatus[String(g.group)] ?? "待生成";
+            const video = imgOf(proj.groupVideos[String(g.group)]);
+            const missingKf = g.shots.filter((s) => !shotDoneAt(s, proj.shots.indexOf(s))).length;
+            return (
+              <div key={g.group} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <div className="flex items-baseline gap-2">
+                  <p className="serif text-[15px] font-semibold">第{g.group}组</p>
+                  <span className="text-[12px] text-[var(--dim)]">{g.shots.length}镜 · {g.seconds}秒</span>
+                  {missingKf > 0 && <span className="text-[12px] text-[var(--bad)]">{missingKf}镜缺分镜图</span>}
+                  {videoStale(g.group) && <span className="text-[12px] font-medium text-[var(--bad)]">旧任务包已过期</span>}
+                  <span className="flex-1" />
+                  <select aria-label={`第${g.group}组状态`} className="rounded-md border border-[var(--border)] bg-[var(--paper)] px-2 py-1.5 text-[12px]"
+                    value={status}
+                    onChange={(e) => patch({ groupStatus: { ...proj.groupStatus, [String(g.group)]: e.target.value } })}>
+                    {GROUP_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div className="mt-2 flex gap-1.5 overflow-x-auto no-scrollbar">
+                  {g.shots.map((shot) => {
+                    const kf = imgOf(shot.keyframeImageId);
+                    const idx = proj.shots.indexOf(shot);
+                    return kf ? (
+                      <button key={shot.id} type="button" aria-label={`镜${idx + 1}分镜图`} onClick={() => setLightbox(kf)}>
+                        <img src={kf.url} alt={`镜${idx + 1}`} className="h-20 w-14 shrink-0 rounded object-cover" />
+                      </button>
+                    ) : (
+                      <div key={shot.id} className="flex h-20 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded bg-[var(--surface)] px-1 text-center text-[11px] text-[var(--dim)]">
+                        <span>{shotCode(shot, idx)}</span>
+                        <span className={shotDoneAt(shot, idx) ? "text-[var(--ok)]" : "text-[var(--bad)]"}>{shotDoneAt(shot, idx) ? "已保存" : "待生成"}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {video && <video src={video.url} controls playsInline className="mt-2 max-h-72 w-full rounded-md bg-black" aria-label={`第${g.group}组成片`} />}
+                {videoStale(g.group) && (
+                  <p className="mt-2 text-[12px] leading-5 text-[var(--bad)]">
+                    分镜改过，你之前复制的第{g.group}组任务包已过期、和现在的分镜对不上。下面预览已同步新分镜，重新复制这份再去生成。
+                  </p>
+                )}
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-[12px] text-[var(--dim)]">任务包内容（由当前分镜派生，签名 {groupSig(g.group)}）</summary>
+                  <pre className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--dim)]">{groupTaskText(g.group)}</pre>
+                </details>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" aria-label={`复制第${g.group}组任务包`} className={btnAccent}
+                    disabled={errors.length > 0}
+                    onClick={() => void copyGroupTask(g.group)}>
+                    {errors.length > 0 ? "先修一致性问题再复制" : videoStale(g.group) ? "重新复制任务包（旧包已过期）" : "一键复制任务包"}
+                  </button>
+                  <button type="button" aria-label={`上传第${g.group}组成片`} className={btnCls}
+                    disabled={uploading !== null} onClick={() => pickFile({ kind: "video", group: g.group })}>
+                    {video ? "换成片" : "上传成片回填"}
+                  </button>
+                  {missingKf > 0 && (
+                    <button type="button" aria-label="去补分镜图" className={btnCls} onClick={() => goStep(7)}>去补分镜图</button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {groups.length > 1 && (
+            <button type="button" aria-label="复制全部任务包" className={`${btnDark} w-full py-3`}
+              disabled={errors.length > 0}
+              onClick={() => void copyAllGroupTasks()}>
+              {errors.length > 0 ? "先修一致性问题再复制全部" : staleGroups.length > 0 ? "重新复制全部任务包（旧包已过期）" : "复制全部任务包"}
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    // step 9 publish
+    const checks = [
+      { label: "每镜分镜图已保存", ok: proj.shots.length > 0 && proj.shots.every((s, i) => shotDoneAt(s, i)), step: 7 },
+      { label: "资产图全部锁定", ok: proj.assets.length > 0 && proj.assets.every((a) => a.imageId), step: 5 },
+      { label: "字幕每句简短", ok: proj.shots.every((s) => s.subtitle.length <= 14), step: 6 },
+      { label: "分镜神态齐全且一致性自检通过", ok: proj.shots.length > 0 && consistencyIssues().every((x) => x.level !== "error"), step: 8 },
+      { label: "封面已选定", ok: Boolean(proj.coverImageId), step: 9 },
+      { label: "每组视频已回传", ok: groupShots(proj.shots).length > 0 && groupShots(proj.shots).every((g) => proj.groupVideos[String(g.group)]), step: 8 },
+      { label: "发布标题已填", ok: Boolean(proj.publish.title.trim()), step: 9 },
+    ];
+    return (
+      <div className="space-y-4">
+        <button type="button" aria-label="AI生成发布包" className={`${btnAccent} w-full py-3`}
+          disabled={aiBusy !== null} onClick={() => void aiGenerate("publish", "生成抖音发布包")}>
+          {aiBusy === "publish" ? "AI 正在写…" : proj.publish.title ? "重新生成发布包" : "AI 生成发布包"}
+        </button>
+        {textField("标题", proj.publish.title, (v) => patch({ publish: { ...proj.publish, title: v } }))}
+        {textField("文案", proj.publish.body, (v) => patch({ publish: { ...proj.publish, body: v } }), 3)}
+        {textField("标签", proj.publish.tags, (v) => patch({ publish: { ...proj.publish, tags: v } }), 2, "#萌宠日常 #…")}
+        {textField("置顶评论", proj.publish.pinned, (v) => patch({ publish: { ...proj.publish, pinned: v } }), 2)}
+        {textField("封面大字", proj.publish.coverText, (v) => patch({ publish: { ...proj.publish, coverText: v } }))}
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" aria-label="勾选AI生成标识" className="h-5 w-5" checked={proj.publish.aiLabel}
+            onChange={(e) => patch({ publish: { ...proj.publish, aiLabel: e.target.checked } })} />
+          发布时勾选 AI 生成标识
+        </label>
+        <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+          <p className="text-[14px] font-medium">封面图（复制提示词到旁聊生成）</p>
+          <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+            封面不在空间里生成：空间生图带不了锁定资产的像素，生成出来不算参考了资产图。
+            和分镜图一样，复制提示词到旁聊，助手读助手电脑里的锁定资产文件真参考生成；
+            生成完把图回传上传到这里，选1张设为封面，导出整包时会打包进去。
+          </p>
+          <div className="mt-2 space-y-1">
+            <p className="text-[11px] text-[var(--dim)]">提示词将引用的锁定资产文件：</p>
+            {assetEntries().length === 0 && (
+              <p className="text-[11px] text-[var(--bad)]">无（先去资产步锁定图片并交给助手保存，或导出资产包给助手）</p>
+            )}
+            {assetEntries().map((e) => (
+              <p key={e.code} className="flex items-center gap-1.5 text-[11px] leading-4">
+                <img src={e.img.url} alt={`${e.kind} ${e.name}`} className="h-6 w-5 shrink-0 rounded-sm object-cover" />
+                <span className="break-all"><b>{e.code}</b> [{e.kind}] {e.name || "未命名"}：{e.fullPath}</span>
+              </p>
+            ))}
+          </div>
+          {proj.shots.length > 0 && (
+            <div className="mt-2">
+              <label className={labelCls} htmlFor="cover-kf">可选：借一镜分镜图的瞬间/构图</label>
+              <select id="cover-kf" aria-label="封面参考分镜图" className={`${inputCls} mt-1`}
+                value={coverRefShot()?.shot.id ?? ""}
+                onChange={(e) => setCoverKfShotId(e.target.value)}>
+                <option value="">不借分镜图（只参考资产图）</option>
+                {proj.shots.map((shot, i) => (
+                  <option key={shot.id} value={shot.id} disabled={!shotDoneAt(shot, i)}>
+                    {shotCode(shot, i)} 镜{i + 1}{shotDoneAt(shot, i) ? "" : "（分镜图未保存）"}：{shot.action.slice(0, 24)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" aria-label="复制封面生成提示词" className={btnAccent}
+              onClick={() => void copyText(coverPrompt(), "封面提示词已复制，开旁聊粘贴生成")}>
+              复制封面生成提示词
+            </button>
+            <button type="button" aria-label="上传封面回填" className={btnCls}
+              disabled={uploading !== null} onClick={() => pickFile({ kind: "cover" }, true)}>
+              {uploading === "cover" ? "上传中…" : "上传回填（1–2张）"}
+            </button>
+          </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-[12px] text-[var(--dim)]">提示词内容</summary>
+            <pre className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--dim)]">{coverPrompt()}</pre>
+          </details>
+          {imgOf(proj.coverImageId) ? (
+            <>
+              <button type="button" aria-label="查看封面" className="mt-3 block" onClick={() => setLightbox(imgOf(proj.coverImageId))}>
+                <img src={imgOf(proj.coverImageId)!.url} alt="封面" className="max-h-64 w-full rounded-md object-cover" />
+              </button>
+              <p className="mt-1.5 break-all text-[11px] text-[var(--dim)]">
+                已选定封面，整包导出为：cover/cover.png（助手电脑目录 {projectDir(projectId)}cover/cover.png）
+              </p>
+            </>
+          ) : (
+            <p className="mt-3 text-[12px] text-[var(--bad)]">还没选定封面：复制提示词到旁聊生成后回传上传，或在下面候选里选1张。</p>
+          )}
+          {proj.coverCandidates.length > 0 && (
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {proj.coverCandidates.map((id) => {
+                const img = imgOf(id);
+                if (!img) return null;
+                const selected = proj.coverImageId === id;
+                // kind=generated 是旧版空间内生成的（没带参考像素），如实标注，不标一致/推荐。
+                const legacy = img.kind === "generated";
+                return (
+                  <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                    <button type="button" aria-label="查看封面候选大图" className="block w-full" onClick={() => setLightbox(img)}>
+                      <img src={img.url} alt="封面候选" className="aspect-[3/4] w-full object-cover" />
+                    </button>
+                    <div className="p-2">
+                      <p className={`text-[11px] ${legacy ? "text-[var(--bad)]" : "text-[var(--dim)]"}`}>
+                        {legacy ? "旧版空间生成（未带参考像素）" : "旁聊生成回填"}
+                      </p>
+                      <div className="mt-1.5 flex gap-1.5">
+                        <button type="button" aria-label="选为封面" disabled={selected}
+                          className={`flex-1 rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)]"}`}
+                          onClick={() => { patch({ coverImageId: id }); showToast("已设为封面，导出整包会打包 cover/cover.png"); }}>
+                          {selected ? "已选定" : "选为封面"}
+                        </button>
+                        <button type="button" aria-label="删除封面候选" className="rounded-md bg-[var(--surface)] px-2 py-1.5 text-[12px] text-[var(--bad)]"
+                          onClick={() => patch({
+                            coverCandidates: proj.coverCandidates.filter((x) => x !== id),
+                            coverImageId: selected ? null : proj.coverImageId,
+                          })}>
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+          <p className="text-[14px] font-medium">发布前检查</p>
+          <div className="mt-2 space-y-1.5">
+            {checks.map((c) => (
+              <div key={c.label} className="flex items-center gap-2 text-[13px]">
+                <span className={c.ok ? "text-[var(--ok)]" : "text-[var(--bad)]"}>{c.ok ? "✓" : "✗"}</span>
+                <span className="flex-1">{c.label}</span>
+                {!c.ok && c.step !== 8 && (
+                  <button type="button" aria-label={`去改 ${c.label}`} className="text-[12px] text-[var(--accent)]" onClick={() => goStep(c.step)}>去改</button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+        <button type="button" aria-label="复制发布文案" className={`${btnDark} w-full py-3`}
+          onClick={() => void copyText(
+            `${proj.publish.title}\n${proj.publish.body}\n${proj.publish.tags}`,
+            "发布文案已复制，去抖音粘贴",
+          )}>
+          复制发布文案
+        </button>
+        <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+          <p className="text-[14px] font-medium">导出整包（项目目录全部资产）</p>
+          <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+            按助手电脑目录结构打包：assets/ 锁定图、keyframes/、cover/cover.png、
+            videos/ 每组视频、manifest、素材清单和剧本/分镜/字幕/任务包/发布包文本。
+            先看打包清单，缺什么会明说，确认后再导出。
+          </p>
+          {!exportPreview ? (
+            <button type="button" aria-label="查看整包打包清单" className={`${btnAccent} mt-2 w-full py-3`}
+              onClick={() => { setExportPreview(true); setExportFailures([]); }}>
+              导出整包 zip（先看打包清单）
+            </button>
+          ) : (() => {
+            const plan = buildExportPlan();
+            return (
+              <div className="mt-2">
+                <p className="text-[12px] font-medium">将打包 {plan.items.length} 项：</p>
+                <ul className="mt-1 space-y-0.5 text-[12px] leading-5 text-[var(--dim)]">
+                  {plan.items.map((item) => (
+                    <li key={item.path} className="break-all">✓ {item.path}（{item.label}）</li>
+                  ))}
+                </ul>
+                {plan.missing.length > 0 && (
+                  <>
+                    <p className="mt-2 text-[12px] font-medium text-[var(--bad)]">缺项 {plan.missing.length} 项（不会打包，先补齐或照样导出）：</p>
+                    <ul className="mt-1 space-y-0.5 text-[12px] leading-5 text-[var(--bad)]">
+                      {plan.missing.map((m, i) => <li key={i} className="break-all">✗ {m}</li>)}
+                    </ul>
+                  </>
+                )}
+                {exportFailures.length > 0 && (
+                  <>
+                    <p className="mt-2 text-[12px] font-medium text-[var(--bad)]">上次打包失败项（其余已打包部分不受影响）：</p>
+                    <ul className="mt-1 space-y-0.5 text-[12px] leading-5 text-[var(--bad)]">
+                      {exportFailures.map((m, i) => <li key={i} className="break-all">✗ {m}</li>)}
+                    </ul>
+                  </>
+                )}
+                {exporting && <p className="mt-2 text-[12px] text-[var(--accent)]" role="status">{exporting}</p>}
+                <div className="mt-3 flex gap-2">
+                  <button type="button" aria-label="确认导出整包zip" className={`${btnAccent} flex-1 py-3`}
+                    disabled={exporting !== null} onClick={() => void exportZip()}>
+                    {exporting ? "打包中…" : plan.missing.length > 0 ? "照样导出整包 zip" : "确认导出整包 zip"}
+                  </button>
+                  <button type="button" aria-label="取消导出整包" className={`${btnCls} py-3`}
+                    disabled={exporting !== null} onClick={() => setExportPreview(false)}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+          <button type="button" aria-label="导出项目JSON" className={`${btnCls} mt-2 w-full py-2.5`} onClick={() => void exportProjectJson()}>
+            只导出项目 JSON
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /* ---------- views ---------- */
+  const projects = state.data?.projects ?? [];
+
+  const homeView = (
+    <div className="space-y-5">
+      <div>
+        <h1 className="serif text-[22px] font-semibold leading-8">抖音萌宠视频流水线</h1>
+        <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+          选萌宠三视图，说一句主题，一步一步带你做完一条。什么都不用填参数。
+        </p>
+      </div>
+      <div>
+        <button type="button" aria-label="新建项目" className={`${btnAccent} w-full py-3.5 text-[15px]`}
+          onClick={() => void startNew()}>
+          新建项目
+        </button>
+        <p className="mt-2 text-[12px] leading-5 text-[var(--dim)]">
+          点新建先选萌宠三视图（上传或从宇宙库选，也可以跳过），下一步再说主题——没灵感的话，那里有 AI 帮你想。
+        </p>
+      </div>
+      <div>
+        <p className={labelCls}>我的项目（{projects.length}）</p>
+        {projects.length === 0 && <p className="py-4 text-[13px] text-[var(--dim)]">还没有项目，点上面「新建项目」开始。</p>}
+        <div className="mt-2 divide-y divide-[var(--border)]">
+          {projects.map((row) => {
+            let stepLabel = "";
+            try {
+              const p = normalizeProject(JSON.parse(row.dataJson));
+              stepLabel = `第${p.step}步 · ${STEPS[p.step - 1]}`;
+            } catch { stepLabel = row.status; }
+            return (
+              <div key={row.id} className="flex items-center gap-2 py-2.5">
+                <button type="button" aria-label={`打开项目 ${row.title}`} className="min-w-0 flex-1 text-left"
+                  onClick={() => openProject(row.id, row.title, row.dataJson)}>
+                  <p className="truncate text-[14px] font-medium">{row.title}</p>
+                  <p className="text-[12px] text-[var(--dim)]">{stepLabel} · {new Date(row.updatedAt).toLocaleDateString()}</p>
+                </button>
+                <button type="button" aria-label={`删除项目 ${row.title}`} className="px-1 text-[13px] text-[var(--bad)]"
+                  onClick={() => askDeleteProject(row)}>删除</button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <button type="button" aria-label="打开图片库" className={`${btnCls} flex-1 py-3`} onClick={() => setView("library")}>
+          图片库（只含锁定资产图）
+        </button>
+        <button type="button" aria-label="打开设置" className={`${btnCls} flex-1 py-3`} onClick={() => setView("settings")}>
+          设置
+        </button>
+      </div>
+      <p className="text-center text-[11px] text-[var(--faint)]">抖音萌宠视频流水线 v{APP_VERSION}</p>
+    </div>
+  );
+
+  const libraryView = (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <button type="button" aria-label="返回首页" className={btnCls} onClick={() => setView(proj ? "wizard" : "home")}>← 返回</button>
+        <h2 className="serif text-[18px] font-semibold">图片库</h2>
+        <span className="text-[12px] text-[var(--dim)]">只保留资产锁定的图片（{lockedLibrary.length}）</span>
+      </div>
+      {lockedLibrary.length === 0 && (
+        <p className="py-8 text-center text-[13px] text-[var(--dim)]">
+          还没有锁定的资产图。在资产锁定步选定的角色/场景/道具图会出现在这里。
+        </p>
+      )}
+      {lockedLibrary.length > 0 && (
+        <>
+          <button type="button" aria-label="导出全部锁定图" className={`${btnCls} w-full py-2.5`}
+            onClick={async () => {
+              const files: Array<{ name: string; bytes: Uint8Array }> = [];
+              for (const [i, item] of lockedLibrary.entries()) {
+                try {
+                  const res = await fetch(item.img.url);
+                  if (res.ok) files.push({ name: `${String(i + 1).padStart(2, "0")}-${item.label}.png`, bytes: new Uint8Array(await res.arrayBuffer()) });
+                } catch { /* skip */ }
+              }
+              showToast(await shareOrDownload(buildZip(files), "锁定资产图.zip"));
+            }}>
+            导出全部（zip）
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            {lockedLibrary.map((item) => (
+              <div key={item.img.id} className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--paper)]">
+                <button type="button" aria-label={`查看 ${item.label}`} className="block w-full" onClick={() => setLightbox(item.img)}>
+                  <img src={item.img.url} alt={item.label} className="aspect-[3/4] w-full object-cover" />
+                </button>
+                <div className="p-2">
+                  <p className="truncate text-[12px] font-medium">{item.label}</p>
+                  <p className="truncate text-[11px] text-[var(--dim)]">{item.project}</p>
+                  <button type="button" aria-label={`保存 ${item.label}`} className="mt-1 w-full rounded-md bg-[var(--surface)] py-1.5 text-[12px]"
+                    onClick={() => void saveImageToPhone(item.img).then(showToast).catch((e) => showToast(e instanceof Error ? e.message : "保存失败"))}>
+                    保存图片
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const settingsView = (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <button type="button" aria-label="返回" className={btnCls} onClick={() => setView(proj ? "wizard" : "home")}>← 返回</button>
+        <h2 className="serif text-[18px] font-semibold">设置</h2>
+      </div>
+      <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+        <p className="text-[14px] font-medium">拿去其他 Muse 用</p>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+          复制建厂文本，粘贴给另一个 Muse，就能建一个一样的通用萌宠流水线（不含任何账号和私人数据）。
+        </p>
+        <button type="button" aria-label="复制建厂文本到其他Claude" className={`${btnAccent} mt-2 w-full py-2.5`}
+          onClick={() => void copyText(BUILD_FACTORY_TEXT, "建厂文本已复制，粘贴给其他 Muse 即可")}>
+          复制建厂文本
+        </button>
+        <button type="button" aria-label="导入项目JSON" className={`${btnCls} mt-2 w-full py-2.5`}
+          onClick={() => pickFile({ kind: "importProject" })}>
+          导入项目 JSON
+        </button>
+      </div>
+      <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+        <p className="text-[14px] font-medium">关于</p>
+        <p className="mt-1 text-[13px]">抖音萌宠视频流水线 v{APP_VERSION}</p>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+          拿到新版复刻包更新时，先比对这里的版本号，只替换源码文件、保留本地项目数据与图片，
+          跑新增迁移后按验收清单自测（详见源码 UPDATE.md 与 CHANGELOG.md）。
+        </p>
+      </div>
+    </div>
+  );
+
+  return (
+    <div id="space-scroll" className="mx-auto h-dvh-safe w-full max-w-2xl overflow-y-auto px-4 pb-40 pt-4">
+      <input ref={fileInputRef} type="file" className="hidden" aria-label="选择文件"
+        onChange={(e) => void onFiles(e.target.files)} />
+
+      {/* 只有首次加载（还没有任何数据）才显示加载/失败并挡住界面；
+          之后 state 重拉或重拉失败都保留当前界面不卸载，滚动位置、
+          展开状态、正在复制的提示词都不受影响。 */}
+      {state.isLoading && !state.data && <p className="py-10 text-center text-[13px] text-[var(--dim)]">加载中…</p>}
+      {state.isError && !state.data && (
+        <div className="py-10 text-center">
+          <p className="text-[13px] text-[var(--bad)]">加载失败</p>
+          <button type="button" aria-label="重试加载" className={`${btnCls} mt-2`} onClick={() => void state.refetch()}>重试</button>
+        </div>
+      )}
+
+      {(state.data || proj) && view === "home" && homeView}
+      {(state.data || proj) && view === "library" && libraryView}
+      {(state.data || proj) && view === "settings" && settingsView}
+
+      {view === "wizard" && proj && (
+        <div>
+          <div className="flex items-center gap-2">
+            <button type="button" aria-label="回首页" className={btnCls}
+              onClick={() => { void persist().then(() => { void invalidate(); setView("home"); }); }}>← 首页</button>
+            <input aria-label="项目标题" className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-2 text-[15px] font-medium"
+              value={projectTitle}
+              onChange={(e) => { setProjectTitle(e.target.value); setSaveState("dirty"); if (saveTimerRef.current) clearTimeout(saveTimerRef.current); saveTimerRef.current = setTimeout(() => void persist(), 900); }} />
+            <span className="shrink-0 text-[11px] text-[var(--dim)]">
+              {saveState === "saved" ? "已保存" : saveState === "saving" ? "保存中…" : "未保存"}
+            </span>
+            <button type="button" aria-label="打开图片库" className={btnCls} onClick={() => setView("library")}>图片库</button>
+            <button type="button" aria-label="打开设置" className={btnCls} onClick={() => setView("settings")}>设置</button>
+          </div>
+
+          <div className="mt-3 flex gap-1 overflow-x-auto no-scrollbar">
+            {STEPS.map((name, i) => {
+              const n = i + 1;
+              const active = proj.step === n;
+              return (
+                <button key={name} type="button" aria-label={`第${n}步 ${name}`}
+                  className={`shrink-0 rounded-md px-2.5 py-1.5 text-[12px] ${active ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                  onClick={() => goStep(n)}>
+                  {stepDone(n) && !active ? "✓ " : `${n}.`}{name}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-3 text-[12px] text-[var(--dim)]">第 {proj.step} 步 / 共 9 步</p>
+          <h2 className="serif mt-0.5 text-[20px] font-semibold">{STEPS[proj.step - 1]}</h2>
+          <p className="mt-1 text-[13px] text-[var(--dim)]">{STEP_GUIDE[proj.step - 1]}</p>
+
+          <div className="mt-4">{renderStep()}</div>
+
+          <div className="fixed inset-x-0 bottom-0 border-t border-[var(--border)] bg-[var(--bg)] pb-safe">
+            <div className="mx-auto flex w-full max-w-2xl gap-2 px-4 py-3">
+              <button type="button" aria-label="上一步" className={`${btnCls} flex-1 py-3`}
+                disabled={proj.step <= 1} onClick={() => goStep(proj.step - 1)}>
+                上一步
+              </button>
+              <button type="button" aria-label="下一步" className={`${btnAccent} flex-[2] py-3`}
+                disabled={proj.step >= 9} onClick={() => goStep(proj.step + 1)}>
+                {proj.step >= 9 ? "已是最后一步" : `下一步：${STEPS[proj.step]}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="h-28" aria-hidden="true" />
+      {toast && (
+        <div className="fixed inset-x-0 bottom-24 z-40 flex justify-center px-4">
+          <p className="rounded-md bg-[var(--text)] px-4 py-2 text-[13px] text-[var(--paper)]">{toast}</p>
+        </div>
+      )}
+
+      {petUniverseOpen && proj && (() => {
+        const universePets = universeAssets.filter((u) => u.kind === "角色");
+        const addedKeys = new Set(proj.assets.map((a) => a.reusedFrom
+          ? `${a.reusedFrom.projectId}:${a.reusedFrom.code}:${a.reusedFrom.sourceImageId}` : ""));
+        const q = petUniverseSearch.trim().toLowerCase();
+        const filtered = universePets.filter((u) =>
+          !q || `${u.name} ${u.code} ${u.projectTitle} p${u.projectId}`.toLowerCase().includes(q));
+        const picked = universePets.filter((u) => petUniversePicked.includes(u.key) && !addedKeys.has(u.key));
+        return (
+          <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="从萌宠宇宙库选萌宠">
+            <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-lg bg-[var(--bg)]">
+              <div className="border-b border-[var(--border)] px-4 pb-3 pt-4">
+                <div className="flex items-center gap-2">
+                  <h3 className="serif flex-1 text-[18px] font-semibold">从宇宙库选萌宠（{universePets.length}只）</h3>
+                  <button type="button" aria-label="关闭从宇宙库选萌宠" className={`${btnCls} px-3 py-2`}
+                    disabled={petUniverseBusy} onClick={() => setPetUniverseOpen(false)}>关闭</button>
+                </div>
+                <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+                  这里是其他项目已锁定的角色三视图。可勾选多只，确认后每只建一张萌宠卡，
+                  名字带入、三视图复制进来并记录来源；资产步直接用同一张三视图，不用重新生成。
+                  已在本项目选过的不能重复选。
+                </p>
+                {universePets.length > 0 && (
+                  <input aria-label="搜索宇宙库萌宠" className="mt-2 w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2.5 text-[14px]"
+                    value={petUniverseSearch} placeholder="搜名字 / 编号 / 来源项目"
+                    onChange={(e) => setPetUniverseSearch(e.target.value)} />
+                )}
+              </div>
+              <div className="flex-1 overflow-y-auto px-4 py-3">
+                {universePets.length === 0 ? (
+                  <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-4">
+                    <p className="serif text-[15px] font-semibold">宇宙库里还没有可复用的萌宠</p>
+                    <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+                      宇宙库收的是其他项目已锁定的角色三视图，本项目自己的不在库里显示。
+                      这一集把角色锁定后，下一个项目就能在这里直接选这只萌宠，形象在你的萌宠宇宙里一直一致。
+                      这一步先自己上传三视图合图，或跳过到资产步 AI 生成。
+                    </p>
+                  </div>
+                ) : filtered.length === 0 ? (
+                  <p className="py-6 text-center text-[13px] text-[var(--dim)]">没有符合搜索的萌宠，换个关键词看看。</p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {filtered.map((uni) => {
+                      const already = addedKeys.has(uni.key);
+                      const selected = petUniversePicked.includes(uni.key) && !already;
+                      return (
+                        <div key={uni.key}
+                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                          <button type="button"
+                            aria-label={already ? `萌宠 ${uni.name} 已添加` : selected ? `取消选择萌宠 ${uni.name}` : `选择萌宠 ${uni.name}`}
+                            aria-pressed={selected}
+                            className="relative block w-full text-left"
+                            disabled={already || petUniverseBusy}
+                            onClick={() => setPetUniversePicked((prev) =>
+                              prev.includes(uni.key) ? prev.filter((k) => k !== uni.key) : [...prev, uni.key])}>
+                            <img src={uni.img.url} alt={`${uni.name}三视图`}
+                              className={`aspect-[4/3] w-full object-cover ${already ? "opacity-50" : ""}`} />
+                            <span aria-hidden="true"
+                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
+                              ✓
+                            </span>
+                            {already && (
+                              <span className="absolute right-1.5 top-1.5 rounded bg-[var(--text)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--paper)]">已添加</span>
+                            )}
+                            {selected && (
+                              <span className="absolute right-1.5 top-1.5 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--on-accent)]">已选</span>
+                            )}
+                          </button>
+                          <div className="space-y-0.5 p-2">
+                            <p className="text-[13px] font-medium leading-5">{uni.name}<span className="ml-1 whitespace-nowrap text-[11px] font-normal text-[var(--dim)]">{uni.code}</span></p>
+                            <p className="text-[11px] leading-4 text-[var(--dim)]">来自《{uni.projectTitle}》（p{uni.projectId}）</p>
+                            <button type="button" aria-label={`查看大图 ${uni.name}`}
+                              className="text-[11px] text-[var(--accent)] underline"
+                              onClick={() => setLightbox(uni.img)}>看大图</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-[var(--border)] px-4 py-3 pb-safe">
+                <div className="flex items-center gap-2">
+                  <p className="min-w-0 text-[13px] text-[var(--dim)]">
+                    {picked.length > 0 ? `已选 ${picked.map((u) => u.name).join("、")}` : "勾选要带进来的萌宠"}
+                  </p>
+                  <button type="button" aria-label="确认添加选中的萌宠"
+                    className={`${btnAccent} flex-1 py-3 text-[14px]`}
+                    disabled={picked.length === 0 || petUniverseBusy}
+                    onClick={() => void addPetsFromUniverse(picked)}>
+                    {petUniverseBusy ? "正在复制三视图…" : picked.length > 0 ? `添加选中的 ${picked.length} 只` : "先勾选萌宠"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {universeForAssetId && proj && (() => {
+        const targetIndex = proj.assets.findIndex((a) => a.id === universeForAssetId);
+        const target = targetIndex >= 0 ? proj.assets[targetIndex] : undefined;
+        if (!target) return null;
+        const targetCode = assetCode(target, targetIndex);
+        const inProjectKeys = new Set(proj.assets.map((a) => a.reusedFrom
+          ? `${a.reusedFrom.projectId}:${a.reusedFrom.code}:${a.reusedFrom.sourceImageId}` : ""));
+        const q = universeSearch.trim().toLowerCase();
+        const filtered = universeAssets.filter((u) =>
+          (universeFilter === "全部" || u.kind === universeFilter)
+          && (!q || `${u.name} ${u.code} ${u.kind} ${u.projectTitle} p${u.projectId}`.toLowerCase().includes(q)));
+        const picked = universeAssets.find((u) => u.key === universePickedKey && !inProjectKeys.has(u.key)) ?? null;
+        const sameKindCount = universeAssets.filter((u) => u.kind === target.kind).length;
+        return (
+          <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="萌宠宇宙资产库">
+            <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-lg bg-[var(--bg)]">
+              <div className="border-b border-[var(--border)] px-4 pb-3 pt-4">
+                <div className="flex items-center gap-2">
+                  <h3 className="serif flex-1 text-[18px] font-semibold">萌宠宇宙资产库（{universeAssets.length}件）</h3>
+                  <button type="button" aria-label="关闭萌宠宇宙资产库" className={`${btnCls} px-3 py-2`}
+                    onClick={() => setUniverseForAssetId(null)}>关闭</button>
+                </div>
+                <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
+                  为 {targetCode}「{target.name || "未命名"}」选图：默认只显示{target.kind}类（{sameKindCount}件），
+                  可切换全部或搜索。选一件确认后，图片会复制填入这张卡锁定并记录来源，算待存
+                  {target.imageId ? "；这张卡已有锁定图，确认时会先问你是否替换" : ""}。
+                  本项目自己的资产不在库里，已在本项目的不能重复选。
+                </p>
+                <input aria-label="搜索宇宙资产" className="mt-2 w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2.5 text-[14px]"
+                  value={universeSearch} placeholder="搜名字 / 编号 / 来源项目"
+                  onChange={(e) => setUniverseSearch(e.target.value)} />
+                <div className="mt-2 flex gap-2">
+                  {(["全部", "角色", "场景", "道具"] as const).map((kind) => {
+                    const count = kind === "全部" ? universeAssets.length : universeAssets.filter((u) => u.kind === kind).length;
+                    const active = universeFilter === kind;
+                    return (
+                      <button key={kind} type="button" aria-label={`筛选${kind}资产`} aria-pressed={active}
+                        className={`flex-1 rounded-md px-2 py-2 text-[13px] ${active ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)] text-[var(--dim)]"}`}
+                        onClick={() => setUniverseFilter(kind)}>
+                        {kind}（{count}）
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto px-4 py-3">
+                {universeAssets.length === 0 ? (
+                  <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-4">
+                    <p className="serif text-[15px] font-semibold">还没有可复用资产</p>
+                    <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+                      资产库收的是其他项目已锁定的资产，本项目自己锁定的不在库里显示。
+                      这一集把资产锁定后，下一个项目在任意资产卡上点「从宇宙库选」就能看到并手动挑图复用，
+                      同一只萌宠、同一个场景、同一件道具在你的萌宠宇宙里一直保持一致。
+                      这张卡先用 AI 生成或自己上传。
+                    </p>
+                  </div>
+                ) : filtered.length === 0 ? (
+                  <p className="py-6 text-center text-[13px] text-[var(--dim)]">
+                    {universeFilter === target.kind && !q && sameKindCount === 0
+                      ? `库里还没有${target.kind}类资产，切换「全部」看看其他类型，或关掉面板用 AI 生成/自己上传。`
+                      : "没有符合当前筛选/搜索的资产，换个关键词或切到「全部」看看。"}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {filtered.map((uni) => {
+                      const already = inProjectKeys.has(uni.key);
+                      const selected = picked?.key === uni.key;
+                      return (
+                        <div key={uni.key}
+                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                          <button type="button"
+                            aria-label={already ? `宇宙资产 ${uni.name} 已在本项目` : selected ? `取消选择宇宙资产 ${uni.name}` : `选择宇宙资产 ${uni.name}`}
+                            aria-pressed={selected}
+                            className="relative block w-full text-left"
+                            disabled={already || reuseBusyKey !== null}
+                            onClick={() => setUniversePickedKey(selected ? null : uni.key)}>
+                            <img src={uni.img.url} alt={`${uni.kind} ${uni.name}`}
+                              className={`aspect-[4/3] w-full object-cover ${already ? "opacity-50" : ""}`} />
+                            <span aria-hidden="true"
+                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
+                              ✓
+                            </span>
+                            {already && (
+                              <span className="absolute right-1.5 top-1.5 rounded bg-[var(--text)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--paper)]">已在本项目</span>
+                            )}
+                            {selected && (
+                              <span className="absolute right-1.5 top-1.5 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--on-accent)]">已选这件</span>
+                            )}
+                          </button>
+                          <div className="space-y-0.5 p-2">
+                            <p className="text-[13px] font-medium leading-5">{uni.code}「{uni.name}」<span className="ml-1 whitespace-nowrap text-[11px] font-normal text-[var(--dim)]">{uni.kind}</span></p>
+                            <p className="text-[11px] leading-4 text-[var(--dim)]">来自《{uni.projectTitle}》（p{uni.projectId}）</p>
+                            <button type="button" aria-label={`查看大图 ${uni.name}`}
+                              className="text-[11px] text-[var(--accent)] underline"
+                              onClick={() => setLightbox(uni.img)}>看大图</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-[var(--border)] px-4 py-3 pb-safe">
+                <div className="flex items-center gap-2">
+                  <p className="min-w-0 text-[13px] text-[var(--dim)]">
+                    {picked ? `已选 ${picked.code}「${picked.name}」` : "选一件填入这张卡"}
+                  </p>
+                  <button type="button" aria-label="把选中的宇宙资产填入本卡"
+                    className={`${btnAccent} flex-1 py-3 text-[14px]`}
+                    disabled={!picked || reuseBusyKey !== null}
+                    onClick={() => { if (picked) askReuseAsset(target, picked); }}>
+                    {reuseBusyKey !== null ? "正在复制…" : picked ? `选这件填入 ${targetCode}` : "先选一件图片"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {confirm && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-md bg-[var(--paper)] p-4 pb-safe">
+            <p className="text-[14px] leading-6">{confirm.text}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" aria-label="取消" className={`${btnCls} flex-1 py-2.5`} onClick={() => setConfirm(null)}>取消</button>
+              <button type="button" aria-label={confirm.confirmLabel ?? "确认"} className="flex-1 rounded-md bg-[var(--bad)] py-2.5 text-[13px] font-medium text-white"
+                onClick={() => { const action = confirm.action; setConfirm(null); action(); }}>{confirm.confirmLabel ?? "确认"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lightbox && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-black/90 p-4 pb-safe">
+          <div className="flex justify-end gap-2">
+            <button type="button" aria-label="保存大图" className="rounded-md bg-white/15 px-3 py-2 text-[13px] text-white"
+              onClick={() => void saveImageToPhone(lightbox).then(showToast).catch((e) => showToast(e instanceof Error ? e.message : "保存失败"))}>
+              保存图片
+            </button>
+            <button type="button" aria-label="关闭大图" className="rounded-md bg-white/15 px-3 py-2 text-[13px] text-white"
+              onClick={() => setLightbox(null)}>关闭</button>
+          </div>
+          <div className="flex flex-1 items-center justify-center overflow-hidden">
+            <img src={lightbox.url} alt={lightbox.filename} className="max-h-full max-w-full object-contain" />
+          </div>
+          <p className="pt-2 text-center text-[12px] text-white/70">{lightbox.filename}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+

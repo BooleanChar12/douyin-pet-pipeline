@@ -1,0 +1,1771 @@
+// 自媒体制作流水工厂 — server actions.
+//
+// Image generation: ctx.tool.generate_media (prompt-only; reference images
+// enter as vision descriptions via ctx.inference). No external API settings.
+// Video cannot be generated inside the space; finished clips are uploaded
+// back and archived here.
+import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import * as schema from "./schema";
+
+const imageOut = z.object({
+  id: z.number(),
+  kind: z.string(),
+  url: z.string(),
+  filename: z.string(),
+  mimeType: z.string().nullable(),
+  width: z.number().nullable(),
+  height: z.number().nullable(),
+  refType: z.string().nullable(),
+  note: z.string().nullable(),
+  description: z.string().nullable(),
+  prompt: z.string().nullable(),
+  createdAt: z.string(),
+});
+type ImageOut = z.infer<typeof imageOut>;
+
+async function toImageOut(ctx: Ctx, row: typeof schema.images.$inferSelect): Promise<ImageOut> {
+  return {
+    id: row.id,
+    kind: row.kind,
+    url: await ctx.blobs.getUrl(row.blobKey),
+    filename: row.filename,
+    mimeType: row.mimeType,
+    width: row.width,
+    height: row.height,
+    refType: row.refType,
+    note: row.note,
+    description: row.description,
+    prompt: row.prompt,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+
+const refInput = z.object({
+  imageId: z.number().int().positive(),
+  filename: z.string().max(300),
+  refType: z.string().max(40),
+  note: z.string().max(2000),
+  description: z.string().max(4000),
+});
+
+const generateInput = z.object({
+  style: z.string().max(2000),
+  prompt: z.string().max(4000),
+  // 剧本+分镜故事上下文：资产生图必带。资产卡没有锁定特征描述，
+  // 这项资产在剧情里是什么形态/尺度/材质/用法靠上下文判断。
+  storyContext: z.string().max(10000).optional(),
+  negative: z.string().max(2000),
+  camera: z.string().max(2000),
+  scene: z.string().max(2000),
+  references: z.array(refInput).max(12),
+  count: z.number().int().min(1).max(4).optional(),
+  // What this image IS. Only asset images are generated in-space, clean and
+  // isolated (a scene has no pet in it). Keyframes and the cover fuse
+  // character+scene+prop and go through the side-chat handoff instead, so
+  // the locked asset pixels are really referenced — no in-space cover route.
+  purpose: z.enum(["asset-character", "asset-scene", "asset-prop"]).optional(),
+  denoise: z.number().min(0).max(1),
+  orientation: z.enum(["square", "landscape", "portrait"]),
+});
+
+type GenerateInput = z.infer<typeof generateInput>;
+
+const VARIATIONS = [
+  "Candidate 1 of 2: the most faithful, straightforward composition, exactly the subject the story context calls for.",
+  "Candidate 2 of 2: a slightly different camera angle and framing, but the SAME subject with identical form, scale and colors.",
+  "Candidate 3: same subject, identical form and scale.",
+  "Candidate 4: same subject, identical form and scale.",
+];
+
+function denoiseInstruction(denoise: number): string {
+  // Identity fidelity is ALWAYS strict, whatever the composition slider says:
+  // the user caught eye color being darkened and requires reference-exact
+  // identity. Denoise only licenses composition/pose variation.
+  const composition = denoise <= 0.3
+    ? "keep composition and pose close to the reference"
+    : denoise <= 0.7
+      ? "composition and pose may change moderately"
+      : "composition and pose may change freely";
+  return `STRICT REFERENCE LOCK: the reference images are the single source of truth — reproduce the exact same subject, scene and props as shown, never redesign, beautify or recolor anything. Denoise ${denoise.toFixed(2)} only controls composition: ${composition}; identity must not drift at all.`;
+}
+
+const ISOLATION: Record<string, { rule: string; negative: string }> = {
+  "asset-character": {
+    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one pet character from front, side and back views side by side (a three-view reference sheet), full body in each view, identical identity/colors/accessories in all three views, on a clean plain light background. No scene, no furniture, no props beyond what the character itself wears, no other animals, no people. This image defines the character material; it is NOT a story moment.",
+    negative: "other animals, people, scene background, furniture, landscape, extra characters",
+  },
+  "asset-scene": {
+    rule: "ASSET IMAGE — EMPTY SCENE ONLY: show ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the clean empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
+    negative: "cat, dog, pet, animal, kitten, puppy, people, person, character, mascot, creature, silhouette, face, eyes, paws, fur",
+  },
+  "asset-prop": {
+    rule: "ASSET IMAGE — PROP ONLY: show ONLY this single prop/object, the WHOLE object, centered, on a clean plain light background (product reference style), at its correct real-world form and scale as the story context requires (a vehicle is a full-size vehicle filling the frame, never a toy or miniature model unless the story explicitly says toy/model). No animal, no pet, no people, no scene, no furniture, no other objects. This image defines the prop material; it is NOT a story moment.",
+    negative: "animal, pet, cat, dog, people, person, character, scene background, furniture, other objects, hands",
+  },
+};
+
+function assemblePrompt(input: GenerateInput, variation: number): string {
+  const purpose = input.purpose ?? "asset-prop";
+  const iso = ISOLATION[purpose]!;
+  // 资产卡没有锁定特征描述：资产生图靠剧本+成片想象稿故事上下文判断这项
+  // 资产在剧情里是什么。参考图识图描述（空间内带不了像素时的通道）
+  // 只保留一份，不再叠加任何文字复述。
+  const parts: string[] = [iso.rule];
+  if (input.style.trim()) parts.push(`Style: ${input.style.trim()}`);
+  if (input.prompt.trim()) parts.push(`Subject: ${input.prompt.trim()}`);
+  if (input.storyContext?.trim()) {
+    parts.push(
+      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule.",
+      "FORM AND SCALE MUST MATCH THE STORY ROLE: a vehicle the pet rides in, waits for or boards is a REAL full-size vehicle, never a toy, model, miniature or replica — unless the story explicitly says it is a toy/model/miniature, in which case draw exactly that toy/model. Same logic everywhere: food is real food at a real portion (not a plastic replica), buildings/furniture/tools are the real things at real scale, unless the story explicitly says toy/model/miniature. Never shrink a real thing into a cute miniature version.",
+      "If a reference-image description below defines this subject's identity, identity follows the reference; the story context then only clarifies role and setting, never overrides the reference.",
+      `--- story context ---\n${input.storyContext.trim()}\n--- end of story context ---`,
+    );
+  }
+  if (input.scene.trim()) parts.push(`Setting: ${input.scene.trim()}`);
+  if (input.camera.trim()) parts.push(`Camera: ${input.camera.trim()}`);
+  for (const [i, ref] of input.references.entries()) {
+    const bits = [`Reference image ${i + 1} (${ref.refType || "参考"})`];
+    if (ref.description.trim()) bits.push(`what it shows: ${ref.description.trim()}`);
+    if (ref.note.trim()) bits.push(`instruction: ${ref.note.trim()}`);
+    if (bits.length > 1) parts.push(bits.join("; ") + ".");
+  }
+  if (input.references.length > 0) parts.push(denoiseInstruction(input.denoise));
+  const negatives = [input.negative.trim(), iso.negative, "text, watermark, logo"].filter(Boolean).join(", ");
+  parts.push(`Do NOT include: ${negatives}`);
+  parts.push(VARIATIONS[variation] ?? VARIATIONS[0]!);
+  parts.push("Single image, no text, no watermark, no logo, no border frame.");
+  return parts.join("\n");
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+const slotOut = z.object({
+  ok: z.boolean(),
+  image: imageOut.nullable(),
+  error: z.string().nullable(),
+});
+
+async function generateOne(ctx: Ctx, input: GenerateInput, variation: number) {
+  const db = ctx.db<typeof schema>();
+  const prompt = assemblePrompt(input, variation);
+  const media = await ctx.tool.generate_media(prompt, { orientation: input.orientation });
+  const blobKey = media.blobKey;
+  const mimeType = media.contentType ?? "image/png";
+  const [row] = await db
+    .insert(schema.images)
+    .values({
+      kind: "generated",
+      blobKey,
+      filename: `生成图-${new Date().toISOString().slice(0, 10)}-v${variation + 1}.png`,
+      mimeType,
+      prompt,
+    })
+    .returning();
+  if (!row) throw new Error("生成图保存失败");
+  return toImageOut(ctx, row);
+}
+
+/* 运镜方法（自写适配，方法论参考开源项目，只读审查、未复制代码/原文）：
+   cinematic-skills 的 shot-director（按情绪/场景任务选运镜、写清起点终点与
+   不变项）、OpenMontage camera-movements（运镜分类与模型渲染可靠性）、
+   fxi-camera-moves（运动/速度/构图约束/结尾落点的四段式）。 */
+const CAMERA_GUIDE = `运镜设计（重要，不要只写「手机跟拍/推近」这种简写）：
+选运镜先看三件事：这镜讲什么（交代空间/跟随动作/读表情细节/揭示结果/情绪收尾）、主体怎么动（静止、原地小动作、位移及方向、朝向或远离镜头、起身趴下、高低差）、观众情绪（亲近、好奇、搞笑、治愈收尾）。按这三件事从下面选，不要轮着套模板：
+- 静止锁定：主体表演本身好看时用，机位不动、无漂移，靠主体动作和焦点变化（睡着、发呆、吃东西的治愈镜常用，别每镜都推）。
+- 缓推：渐渐关注、进入内心；快推/急推只用于突然发现或搞笑强调，整组最多一次。
+- 后拉：揭示处境、交代全貌、结尾放开喘息。
+- 横摇/纵摇：机位不动转头，跟随视线或揭示相邻空间/高度差；摇的方向要和主体视线或目标物方位一致。
+- 横移/滑轨：整机平行移动，前景背景产生视差，适合揭示一排物件或空间层次。
+- 跟拍分四种别混：侧面跟=并肩同行看清步态；背后跟=跟着进入未知；正面后退跟=看清表情；低机位贴地跟=萌宠视角代入。主体位移才用跟拍，方向速度与主体对位。
+- 升降：整机垂直移动，揭示高低差（如从地面升到台面、从窝边降到餐垫）。
+- 小弧线环绕：只用浅弧（约30–90度）换角度看清主体，禁止360度完整环绕（背面形象容易漂移）。
+- 移焦：焦点从前景道具转到主体（或反之），写明起止对象；道具入画、香味/声音先到时很好用。
+- 前景遮挡推过：镜头推过门框/家具边缘进入新空间，作换场景的自然过渡。
+- 手持呼吸感只是底色（抖动绑呼吸/脚步节奏、幅度小），不是主运镜，不要每镜都拿「轻微手持晃动」充数。镜头身份是萌宠自拍/三脚架固定机位/第三人称跟拍，不是主人拿手机拍它。
+写法：shotSize 只写景别+机位角度+起始构图（如「竖屏中近景，低机位接近宠物眼睛高度，主体在画面下半、餐碗在右下」）；camera 用一句话写满六要素：主运动与方向速度（缓/平稳/快，带缓起或缓停）+机位高度角度+景别起止变化（从什么景别到什么景别）+焦点（跟焦对象或移焦起止）+与主体动作的对位（同步跟随/主体先动镜头延迟半拍/主体靠近而镜头不动）+结尾构图落点（停在什么画面上、什么保持不动）。好例：「低机位贴地缓推、缓停收尾，从中景推到近景，焦点锁在鼻尖，主体嗅动时镜头延迟半拍跟上，最后停在脸部占画面大半、餐碗在右下虚化。」坏例：「手机跟拍，推近。」（没速度没角度没落点，生成模型只能猜）
+硬规则：一镜一个主运动，复合最多两个且必须由同一主体动作串起（如随起身升起）；相邻镜不要重复同一运镜和句式，一组内景别有收有放；景别按这一镜要看什么定：无表情/自然状态的长镜以交代动作和空间为主，中景或中近景把身体动作看全即可，不用为了看脸硬推特写；只有真正的情绪转折/笑点/高潮镜（神态强度4-5，全片至多一两处）才自动用近景或面部特写，脸占画面宽度一半以上、运镜落点停在脸上；背面镜不能承担情绪高潮。运镜与时长匹配：分镜以5秒、10秒左右的长镜为主、可更长甚至一镜到底，运镜要设计成能撑满整镜的一个完整运动弧线（缓起、跟随主体动作推进、缓停落在构图上），不要前2秒动完后面僵住不动；一镜到底要写清整段镜头路径怎么随主体移动/转场、哪里停顿哪里推近；不写相机参数（毫米/光圈/ISO），写可观测结果（主体占比、背景虚化、视差）；避开模型易翻车项：360环绕、推+摇+环绕三连、穿门穿越、跨轴线跳位、要求画出参考图里没见过的背面；萌宠日常默认低机位接近宠物眼睛高度，搞笑点可用一次急推或甩镜作标点，治愈收尾用缓拉或静止定格。`;
+
+/* 全局核心人设（用户定）：萌宠拟人、自己就是主人、独立自主生活，
+   尽量不出现主人身份。灵感/选题/剧本/分镜/发布包全部按此。 */
+/* 神态方法（用户诊断后定）：旧分镜只写「满脸抗拒/一脸警惕」抽象词，
+   一致性又锁死到连表情一起冻结、景别太远脸太小，结果每镜同一张默认萌脸。
+   神态单独成字段，写清情绪强度与具体面部/身体动作；身份锁定与表情可变分开。 */
+const EXPRESSION_GUIDE = `神态设计（重要，表情克制真实）：宠物大多数时候就是无表情、自然平静的，这很正常，不是每镜都要有表情。神态字段每镜必填，但允许且鼓励写「无表情，自然状态」——交代动作、赶路、吃饭、发呆、专注做事这类镜就写无表情，不要为了生动硬给每镜安一个情绪。只有在真正合适的地方才写表情：情绪转折点、笑点包袱处、高潮反应、被吓到/发现新东西的瞬间；一条视频真正的表情点通常只有1-3处，其余镜无表情或淡淡的。表情强度默认低（1-3），4-5只留给全片最高潮的一处；按宠物真实尺度写，不夸张、不拟人化——不要瞪大眼张大嘴、不要咧嘴大笑、不要人一样的喜怒哀乐大表情，宠物靠眼神、耳位、胡须、尾巴和身体姿态传情绪，幅度小但真实。
+两种写法二选一：
+①无表情镜（默认选项）：写「无表情，自然状态：眼神放松/专注看着<对象>，呼吸平稳，偶尔自然眨眼，身体<自然姿态>，不刻意做表情」。分镜图就画自然平静的脸，视频里保持自然呼吸和眼神游移，不要硬加戏。
+②有表情镜（只在转折/笑点/高潮处）：写「情绪：<情绪>（强度<N>/5）；面部：<2-3项具体面部动作>；身体：<1-2项身体语言>；变化：开镜<起始状态>，在<触发动作/叫声/台词字幕点>时<怎么变>，落点<结束状态>」。禁止只写「满脸抗拒、一脸警惕、满脸兴奋」这类抽象词，也禁止把强度写满、动作堆满——克制、具体、真实。
+强度标尺：0=无表情自然状态，1=几乎看不出的淡淡情绪，2=淡淡的、细看能读，3=明显可读（常用上限），4=强反应（全片至多一两处），5=全片高潮爆发（至多一处，可以没有）。
+面部动作从这些里按情绪挑具体写法，幅度都按真实宠物来：眼睑（微微睁大/半眯/眯起/眼睑下垂）、瞳孔（放大/收缩）、眼神方向（盯住某物/斜瞥/躲闪/看向镜头/眼神放空）、嘴巴（闭紧/微张/嘴角微微上扬或下压/舔嘴，唱歌说话方向才写开合对口型）、胡须（前探/后贴/放松，猫）、歪头（方向+角度，如向左歪约15度）、下巴（抬高/收回/低垂）、耳位（耳朵露在外时才写：竖起朝前/后压/一只歪；被帽子等配饰盖住不写耳朵动，用眼睛、嘴巴、胡须、歪头补）。
+身体语言：姿态重心（压低/后缩/挺胸/瘫软）、尾巴（竖起轻晃/炸毛蓬大/夹紧/摆动/尾尖轻拍）、毛发（炸毛/贴顺）、爪子（抬起僵住/扒拉/抱住）、呼吸（急促起伏/长舒一口气/屏住）。
+情绪词库映射（照此落到具体动作，幅度克制）：警惕=瞳孔放大、视线锁定、身体微微压低、胡须前探；开心=眼睛微微眯起、歪头、尾巴竖起轻晃；委屈=眼睑下垂、耳朵后压（露耳时）、低头；得意=下巴抬高、半眯眼斜瞥、挺胸；好奇=瞳孔放大、头左右歪、胡须前探；害怕=瞳孔放大、身体后缩压低、尾巴夹紧；撒娇=眯眼、慢眨眼、歪头蹭；生气=眯眼盯住、胡须后贴、尾巴甩动；抗拒=斜瞥、嘴闭紧、头扭开、身体后仰；惊讶=眼睛睁大、身体僵住一瞬；专注=视线锁定、胡须前探、身体静止；困倦/满足=眼睑半垂、慢眨眼、身体瘫软、呼吸放缓。
+物种适配：猫重点用瞳孔、胡须、慢眨眼、尾巴；狗重点用耳位、尾巴摆动、嘴巴、眉眼；其他萌宠按真实解剖写，不要给它没有的器官。多只萌宠同镜时逐只写名字+各自神态，一只无表情一只在反应也是好对比。
+身份与表情分开锁（硬规则）：毛色花纹、体型、眼色、配饰、场景道具是身份，严格照参考图不可变；表情按神态字段来——写了无表情就保持自然平静脸，不要擅自加表情；写了表情就按具体动作画到位、但克制真实，不要照搬三视图默认脸把表情点抹掉，也不要夸张拟人化。分镜图与视频提示词都要这样写明。
+景别配合神态：无表情/低强度长镜以看清动作空间为主，中景中近景即可；只有强度4-5的情绪转折/笑点镜才用近景或面部特写（脸占画面宽度一半以上）、camera 落点停在脸上。`;
+
+/* 先想象后制作（用户定）：拆分镜前先想象做好后的成片从头到尾的样子，
+   写成「成片想象稿」存项目可看可改；分镜从想象稿拆，分镜图/视频
+   提示词都以想象稿+分镜为据，整条流水线统一。 */
+const VISION_GUIDE = `成片想象稿（先想象后制作，重要）：不要一上来就拆镜头。先在脑子里把这条视频做完、从头到尾看一遍——想象它已经是成片了：画面怎么流、节奏哪里呼吸哪里停顿、情绪曲线怎么走、镜头怎么运动、哪里是笑点/爆发点、声音和字幕落在哪、结尾停在哪一帧。然后把这个想象写成成片想象稿填进 vision 字段，约300-500字，像看完成片后向别人复述：
+- 开头先一句总观感+总时长（如「一条约25秒的治愈日常，前半平静无表情，结尾一个小反应收尾」）。总时长由内容定，Muse 一次最多生成30秒视频，30秒内尽量一口气生成完，不要为了凑时长拉长、也不要把内容压碎。
+- 然后按时间段从头到尾写画面流（0-10秒…、10-20秒…这样的大段，不要切成3秒小段）：每段看到什么画面、萌宠在做什么连续动作、镜头怎么走（静止/缓推/跟拍/一镜到底顺过去）、节奏是舒缓还是紧凑、哪里停顿留白、情绪是什么状态（大多数段落无表情自然平静，明确标出哪一处是表情点/笑点/爆发点）、叫声或台词歌词、字幕落点。
+- 结尾写清最后停在什么画面、观众看完什么感觉。
+想象稿是后面一切的依据：分镜时长、切镜点、表情点、运镜都从它来，不许分镜和想象稿各说一套。`;
+
+const SHOT_TIMING_GUIDE = `分镜时长（重要，按剧本内容定，不要拆碎镜）：Muse 一口气最多能生成30秒视频，分镜就按这个能力拆——优先5秒、10秒左右一个分镜，可以更长（12秒、15秒、20秒），内容连贯时甚至一镜到底（一镜20-30秒）。禁止默认拆成一堆2-3秒的碎镜：每镜至少5秒，单镜最长30秒。一个分镜可以包含一串连续动作和表情变化（如走过去→停下闻→抬头反应），在 action 里按先后写清这串动作，不要一个小动作就切一镜。切镜只发生在真需要的时候：换场景、换景别看细节、时间跳跃、笑点需要切近景；同一场景同一串动作能一镜走完就一镜走完。总时长由内容定：简单治愈日常15-25秒、剧情完整约30秒，内容实在长才超过30秒（视频分组单组最长30秒，能一口气生成就不切碎）。30秒的视频通常只有3-5镜，甚至1镜。duration 填整数秒（5/8/10/12/15/20/30这类），group 按累计时长分组、每组不超过30秒（总时长≤30秒就只有1组）。`;
+
+const PET_PERSONA = "核心人设（硬规则）：萌宠是拟人化的独立个体，自己就是主人、自己过自己的生活——自己起床、做饭、出门、上班、旅行、交朋友、做决定，像一个小小的人。它不是被饲养、等着被喂被逗的宠物。尽量不出现主人身份：不要主人出镜、不要主人视角叙事、不要等主人回家/主人喂食/主人逗它/被主人抱这类桥段，台词和字幕里也不要提主人。镜头是萌宠自拍、三脚架固定机位或第三人称跟拍，不是主人拿手机拍它。";
+
+const aiShot = z.object({
+  duration: z.number(),
+  shotSize: z.string(),
+  camera: z.string(),
+  expression: z.string(),
+  action: z.string(),
+  scene: z.string(),
+  continuity: z.string(),
+  subtitle: z.string(),
+  meow: z.string(),
+  group: z.number(),
+});
+
+/* ---- 素材落盘约定（与客户端一致） ----
+   每项目一目录 ~/workspace/your_files/pet-factory/p<项目ID>/
+   assets/characters|scenes|props/ 资产锁定图，keyframes/ 助手选定后直接保存的分镜图（不上传回工作台），
+   manifest.json + 素材清单.txt。文件名 编号-英文类型，如
+   A01-character-threeview.png（每只萌宠一张三视图合图）、A02-scene-livingroom.png、K01-shot01.png。 */
+
+function slugAscii(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+}
+function extOf(_mimeType: string | null): string {
+  // 文件名统一 .png（客户端保存/导出时把像素转成 PNG），路径全程一致。
+  return "png";
+}
+
+/** 项目数据里引用的全部空间内素材 id（资产锁定图/候选/分镜图/封面/成片视频，含旧版三槽位）。 */
+function collectImageIds(dataJson: string): Set<number> {
+  const ids = new Set<number>();
+  let root: unknown;
+  try { root = JSON.parse(dataJson); } catch { return ids; }
+  const singleKeys = new Set(["imageId", "keyframeImageId", "coverImageId", "front", "side", "back"]);
+  const listKeys = new Set(["candidates", "coverCandidates"]);
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (!node || typeof node !== "object") return;
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (singleKeys.has(key) && typeof value === "number") ids.add(value);
+      else if (listKeys.has(key) && Array.isArray(value)) {
+        for (const v of value) if (typeof v === "number") ids.add(v);
+      } else if (key === "groupVideos" && value && typeof value === "object") {
+        for (const v of Object.values(value as Record<string, unknown>)) {
+          if (typeof v === "number") ids.add(v);
+        }
+      } else if (key === "qcByImage" && value && typeof value === "object") {
+        for (const k of Object.keys(value as Record<string, unknown>)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n > 0) ids.add(n);
+        }
+      }
+      walk(value);
+    }
+  };
+  walk(root);
+  return ids;
+}
+
+/** 复用来源：这项资产是从之前哪个项目的哪件锁定资产复制来的。
+ *  保存落盘时按 copyFrom（源路径）→ fullPath（本项目目标路径）复制，
+ *  是独立副本不是引用，源项目以后删除不影响本项目。 */
+interface ReuseSource {
+  projectId: number;
+  projectTitle: string;
+  code: string;
+  name: string;
+  kind: string;
+  sourcePath: string;
+  sourceImageId: number;
+}
+
+interface MaterialEntry {
+  code: string;
+  name: string;
+  kind: string;
+  note: string;
+  imageId: number;
+  relativePath: string;
+  fullPath: string;
+  filename: string;
+  mimeType: string | null;
+  blobKey: string;
+  url: string;
+  dataReady: boolean;
+  dataChars: number;
+  reusedFrom: ReuseSource | null;
+  /** 复用资产的复制关系：源目录文件 → 本项目目录文件。非复用为 null。 */
+  copyFrom: string | null;
+}
+
+/* ---- 分镜图自动检测（快速版） ----
+ * 保存状态不再靠手动标记。检测本身只是查文件是否存在（一条 shell
+ * 命令批量 stat 全部待查镜、毫秒级，绝不读图看内容），慢的从来是
+ * 启动助手任务（ctx.agent.spawnTask 是完整 agent 循环；特权通道
+ * 写/查的是沙箱同名路径、已实测假阳性，不能用来查真实目录）。
+ * 所以尽量少启动、启动了也只干一件事：
+ * - 自动检测只查未保存的镜，已确认存在的默认仍在、不重查；
+ *   全部已保存时直接回上次结果，根本不启动任务（秒回）。
+ * - 手动「重新检测」(force) 才全量核对，文件被删能感知。
+ * - 任务提示词压到最短：一条现成命令 + 立刻 confirmKeyframeCheck
+ *   回写，禁止读图/逐个推理/做其他任何事。
+ * 旧 keyframeDone 手动标记只在从未检测过时作临时显示。 */
+async function expectedKeyframes(ctx: Ctx, projectId: number) {
+  const db = ctx.db<typeof schema>();
+  const [project] = await db.select().from(schema.projects).where(eq(schema.projects.id, projectId));
+  if (!project) throw new Error("项目不存在");
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(project.dataJson) as Record<string, unknown>;
+    data = (parsed.factory && typeof parsed.factory === "object" ? parsed.factory : parsed) as Record<string, unknown>;
+  } catch { /* empty */ }
+  const shots = (Array.isArray(data.shots) ? data.shots : []) as Array<Record<string, unknown>>;
+  const directory = `~/workspace/your_files/pet-factory/p${project.id}/`;
+  return {
+    projectTitle: project.title,
+    directory,
+    shots: shots.map((shot, i) => {
+      const code = typeof shot.code === "string" && shot.code ? shot.code : `K${String(i + 1).padStart(2, "0")}`;
+      const stem = `${code}-shot${String(i + 1).padStart(2, "0")}`;
+      return { code, stem, relativePath: `keyframes/${stem}.png`, fullPath: `${directory}keyframes/${stem}.png` };
+    }),
+  };
+}
+
+function parsePresentCodes(json: string | undefined): string[] {
+  try {
+    const v = JSON.parse(json ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/* 本轮检测的合并基底：{token, base}。自动检测只查未保存的镜，
+ * base=已确认存在的镜号，confirm 时与新查到的取并集；全量检测
+ * base=[]、结果整体替换。token 标识本轮，旧轮次迟到回写直接忽略，
+ * 防两轮检测交叉时把已保存的镜误报成未保存。 */
+function parseCheckBase(json: string | undefined): { token: string; base: string[] } {
+  try {
+    const v = JSON.parse(json ?? "[]") as unknown;
+    if (Array.isArray(v)) return { token: "", base: parsePresentCodes(json) };
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      return {
+        token: typeof o.token === "string" ? o.token : "",
+        base: Array.isArray(o.base) ? o.base.filter((x): x is string => typeof x === "string") : [],
+      };
+    }
+  } catch { /* fall through */ }
+  return { token: "", base: [] };
+}
+
+async function buildMaterials(ctx: Ctx, projectId: number) {
+  const db = ctx.db<typeof schema>();
+  const [project] = await db.select().from(schema.projects).where(eq(schema.projects.id, projectId));
+  if (!project) throw new Error("项目不存在");
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(project.dataJson) as Record<string, unknown>;
+    data = (parsed.factory && typeof parsed.factory === "object" ? parsed.factory : parsed) as Record<string, unknown>;
+  } catch { /* empty */ }
+  const shortId = `p${project.id}`;
+  const directory = `~/workspace/your_files/pet-factory/${shortId}/`;
+  const assets = (Array.isArray(data.assets) ? data.assets : []) as Array<Record<string, unknown>>;
+  const shots = (Array.isArray(data.shots) ? data.shots : []) as Array<Record<string, unknown>>;
+
+  const wanted: Array<{ code: string; name: string; kind: string; note: string; imageId: number; dir: string; base: string; reusedFrom: ReuseSource | null }> = [];
+  const parseReuse = (a: Record<string, unknown>): ReuseSource | null => {
+    const r = a.reusedFrom;
+    if (!r || typeof r !== "object") return null;
+    const o = r as Record<string, unknown>;
+    if (typeof o.projectId !== "number" || typeof o.sourcePath !== "string" || !o.sourcePath) return null;
+    return {
+      projectId: o.projectId,
+      projectTitle: String(o.projectTitle ?? ""),
+      code: String(o.code ?? ""),
+      name: String(o.name ?? ""),
+      kind: String(o.kind ?? ""),
+      sourcePath: o.sourcePath,
+      sourceImageId: typeof o.sourceImageId === "number" ? o.sourceImageId : 0,
+    };
+  };
+  assets.forEach((a, i) => {
+    const kind = String(a.kind ?? "");
+    if (kind !== "角色" && kind !== "场景" && kind !== "道具") return;
+    const code = typeof a.code === "string" && a.code ? a.code : `A${String(i + 1).padStart(2, "0")}`;
+    const name = String(a.name ?? "");
+    const reusedFrom = parseReuse(a);
+    // 旧版正/侧/背三槽位迁移：原正面图优先成为该萌宠的三视图参考图。
+    const slots = (a.slots ?? {}) as Record<string, unknown>;
+    if (kind === "角色") {
+      const id = typeof slots.front === "number" ? slots.front
+        : typeof a.imageId === "number" ? a.imageId
+        : typeof slots.side === "number" ? slots.side
+        : typeof slots.back === "number" ? slots.back : null;
+      if (id) wanted.push({ code, name, kind, note: "", imageId: id, dir: "assets/characters", base: `${code}-character-threeview`, reusedFrom });
+    } else if (typeof a.imageId === "number") {
+      const en = kind === "场景" ? "scene" : "prop";
+      wanted.push({
+        code, name, kind, note: "", imageId: a.imageId,
+        dir: kind === "场景" ? "assets/scenes" : "assets/props",
+        base: `${code}-${en}-${slugAscii(name) || en}`,
+        reusedFrom,
+      });
+    }
+  });
+  const keyframeWanted: typeof wanted = [];
+  shots.forEach((s, i) => {
+    if (typeof s.keyframeImageId !== "number") return;
+    const code = typeof s.code === "string" && s.code ? s.code : `K${String(i + 1).padStart(2, "0")}`;
+    keyframeWanted.push({
+      code, name: `镜${i + 1}`, kind: "分镜图", note: [String(s.action ?? ""), s.expression ? `神态：${String(s.expression)}` : ""].filter(Boolean).join("；"),
+      imageId: s.keyframeImageId, dir: "keyframes",
+      base: `${code}-shot${String(i + 1).padStart(2, "0")}`,
+      reusedFrom: null,
+    });
+  });
+  if (typeof data.coverImageId === "number") {
+    keyframeWanted.push({ code: "COVER", name: "封面", kind: "封面", note: "", imageId: data.coverImageId, dir: "cover", base: "cover", reusedFrom: null });
+  }
+
+  const all = [...wanted, ...keyframeWanted];
+  const rows = all.length > 0
+    ? await db.select().from(schema.images).where(inArray(schema.images.id, [...new Set(all.map((w) => w.imageId))]))
+    : [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const toEntry = async (w: (typeof wanted)[number]): Promise<MaterialEntry | null> => {
+    const row = byId.get(w.imageId);
+    if (!row) return null;
+    const relativePath = `${w.dir}/${w.base}.${extOf(row.mimeType)}`;
+    return {
+      code: w.code, name: w.name, kind: w.kind, note: w.note, imageId: w.imageId,
+      relativePath, fullPath: `${directory}${relativePath}`,
+      filename: row.filename, mimeType: row.mimeType, blobKey: row.blobKey,
+      url: await ctx.blobs.getUrl(row.blobKey),
+      dataReady: false, dataChars: 0,
+      reusedFrom: w.reusedFrom,
+      copyFrom: w.reusedFrom ? w.reusedFrom.sourcePath : null,
+    };
+  };
+  const assetEntries = (await Promise.all(wanted.map(toEntry))).filter((e): e is MaterialEntry => e !== null);
+  const keyframeEntries = (await Promise.all(keyframeWanted.map(toEntry))).filter((e): e is MaterialEntry => e !== null);
+  // Which entries already have bytes prepared for the assistant to pull.
+  const prepared = await db
+    .select({
+      code: schema.materialExports.code,
+      complete: schema.materialExports.complete,
+      chars: sql<number>`length(${schema.materialExports.dataBase64})`,
+    })
+    .from(schema.materialExports)
+    .where(eq(schema.materialExports.projectId, projectId));
+  const preparedByCode = new Map(prepared.map((p) => [p.code, p]));
+  for (const e of [...assetEntries, ...keyframeEntries]) {
+    const p = preparedByCode.get(e.code);
+    e.dataReady = !!p && p.complete === 1;
+    e.dataChars = p && p.complete === 1 ? p.chars : 0;
+  }
+  // 分镜图由助手直接保存到助手电脑目录，空间里通常没有图；清单按每镜列
+  // 目标路径与是否已保存——以自动检测（keyframe_checks）为准，文件在
+  // 才算已保存；从未检测过才用旧手动标记临时显示。
+  // keyframeEntries 只含空间里确有图片的旧版分镜图/封面，供拉取落盘。
+  const [kfCheck] = await db.select().from(schema.keyframeChecks)
+    .where(eq(schema.keyframeChecks.projectId, projectId));
+  const kfPresent = kfCheck?.checkedAt ? new Set(parsePresentCodes(kfCheck.presentJson)) : null;
+  const keyframeList = shots.map((shot, i) => {
+    const code = typeof shot.code === "string" && shot.code ? shot.code : `K${String(i + 1).padStart(2, "0")}`;
+    const relativePath = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.png`;
+    return {
+      code, name: `镜${i + 1}`, kind: "分镜图", note: [String(shot.action ?? ""), shot.expression ? `神态：${String(shot.expression)}` : ""].filter(Boolean).join("；"),
+      imageId: typeof shot.keyframeImageId === "number" ? shot.keyframeImageId : null,
+      saved: kfPresent ? kfPresent.has(code)
+        : shot.keyframeDone === true || typeof shot.keyframeImageId === "number",
+      relativePath, fullPath: `${directory}${relativePath}`,
+    };
+  });
+  const coverEntry = keyframeEntries.find((e) => e.code === "COVER");
+  const groupVideos = (data.groupVideos && typeof data.groupVideos === "object"
+    ? data.groupVideos : {}) as Record<string, unknown>;
+  const videoList = Object.entries(groupVideos)
+    .filter(([, v]) => typeof v === "number")
+    .map(([g, v]) => {
+      const relativePath = `videos/group${String(Number(g)).padStart(2, "0")}.mp4`;
+      return { group: Number(g), imageId: v as number, saved: true, relativePath, fullPath: `${directory}${relativePath}` };
+    })
+    .sort((a, b) => a.group - b.group);
+  const manifest = {
+    project: { id: project.id, shortId, title: project.title, directory },
+    generatedAt: new Date().toISOString(),
+    assets: assetEntries.map(({ url: _u, blobKey: _b, ...rest }) => rest),
+    keyframes: keyframeList,
+    cover: coverEntry ? (({ url: _u, blobKey: _b, ...rest }) => rest)(coverEntry) : null,
+    videos: videoList,
+  };
+  const lines = [
+    `《${project.title}》素材清单`,
+    `项目目录：${directory}`,
+    "",
+    "资产锁定图：",
+    ...assetEntries.map((e) => e.reusedFrom
+      ? `${e.code} [${e.kind}] ${e.name || "未命名"} → ${e.fullPath}\n    复用自《${e.reusedFrom.projectTitle}》（p${e.reusedFrom.projectId}）${e.reusedFrom.code}「${e.reusedFrom.name}」，复制：${e.reusedFrom.sourcePath} → ${e.fullPath}（独立副本，不是引用）`
+      : `${e.code} [${e.kind}] ${e.name || "未命名"} → ${e.fullPath}`),
+    "",
+    "分镜图（助手选定后直接保存到下面路径，不上传回工作台）：",
+    ...keyframeList.map((e) => `${e.code} ${e.name} → ${e.fullPath}（${e.saved ? "已保存" : "待生成"}）${e.note ? `\n    画面：${e.note}` : ""}`),
+    "",
+    coverEntry
+      ? `COVER 封面 → ${coverEntry.fullPath}`
+      : `COVER 封面 → ${directory}cover/cover.png（未选定）`,
+    "",
+    "每组成片视频（回传工作台后纳入整包）：",
+    ...(videoList.length > 0
+      ? videoList.map((v) => `第${v.group}组 → ${v.fullPath}（已回传）`)
+      : ["（还没有回传的成片）"]),
+  ];
+  return {
+    projectId: project.id,
+    projectTitle: project.title,
+    shortId,
+    directory,
+    assets: assetEntries,
+    keyframes: keyframeEntries,
+    manifestJson: JSON.stringify(manifest, null, 2),
+    manifestText: lines.join("\n") + "\n",
+  };
+}
+
+const reuseSourceOut = z.object({
+  projectId: z.number(), projectTitle: z.string(), code: z.string(),
+  name: z.string(), kind: z.string(), sourcePath: z.string(), sourceImageId: z.number(),
+});
+
+const materialEntryOut = z.object({
+  code: z.string(), name: z.string(), kind: z.string(), note: z.string(),
+  imageId: z.number(), relativePath: z.string(), fullPath: z.string(),
+  filename: z.string(), mimeType: z.string().nullable(), blobKey: z.string(), url: z.string(),
+  dataReady: z.boolean(), dataChars: z.number(),
+  reusedFrom: reuseSourceOut.nullable(),
+  copyFrom: z.string().nullable(),
+});
+
+/* ---- 逐张已存快照：资产步按钮的待存张数以此为准 ----
+ * confirmSavedToDisk 回写 savedPaths 后，把对应资产当时的
+ * code/路径/imageId/blobKey 快照记进 save_status.saved_json；
+ * 之后换图/重新锁定/复用复制进来（imageId 变了）或改名改路径，
+ * 都不再匹配快照，重新算待存。pending_json 是交给助手的那一批
+ * 快照，确认时只认这一批，避免保存途中换的图被误记已存。 */
+interface SavedSnapshot {
+  code: string;
+  relativePath: string;
+  fullPath: string;
+  imageId: number;
+  blobKey: string;
+}
+
+const savedSnapshotOut = z.object({
+  code: z.string(),
+  relativePath: z.string(),
+  fullPath: z.string(),
+  imageId: z.number(),
+  blobKey: z.string(),
+});
+
+function parseSnapshots(json: string | null | undefined): SavedSnapshot[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((s): s is SavedSnapshot => {
+      if (!s || typeof s !== "object") return false;
+      const o = s as Record<string, unknown>;
+      return typeof o.code === "string" && typeof o.relativePath === "string"
+        && typeof o.fullPath === "string" && typeof o.imageId === "number";
+    }).map((s) => ({ ...s, blobKey: typeof s.blobKey === "string" ? s.blobKey : "" }));
+  } catch {
+    return [];
+  }
+}
+
+const snapshotOf = (e: MaterialEntry): SavedSnapshot => ({
+  code: e.code, relativePath: e.relativePath, fullPath: e.fullPath,
+  imageId: e.imageId, blobKey: e.blobKey,
+});
+
+/** 同编号新快照覆盖旧的（换图重存后只留最新一张的记录）。 */
+function mergeSnapshots(existing: SavedSnapshot[], added: SavedSnapshot[]): SavedSnapshot[] {
+  const byCode = new Map(existing.map((s) => [s.code, s]));
+  for (const s of added) byCode.set(s.code, s);
+  return [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
+}
+
+/** 路径比对归一：~/ 与 /home/<user>/ 展开写法、扩展名差异都不算换文件，
+ *  只认 workspace/your_files/... 起的目录+文件名主干。 */
+function pathKey(p: string): string {
+  const idx = p.indexOf("workspace/your_files/");
+  const tail = idx >= 0 ? p.slice(idx) : p.replace(/^~\//, "");
+  return tail.replace(/\.[A-Za-z0-9]+$/, "");
+}
+
+export const Actions = {
+  getState: defineAction({
+    description: "读取项目与图片。图片库只展示已锁定的资产图，由客户端按项目资产筛选。",
+    request: z.object({}),
+    response: z.object({
+      images: z.array(imageOut),
+      projects: z.array(
+        z.object({
+          id: z.number(),
+          title: z.string(),
+          template: z.string(),
+          status: z.string(),
+          dataJson: z.string(),
+          updatedAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const imageRows = await db
+        .select()
+        .from(schema.images)
+        .orderBy(desc(schema.images.id))
+        .limit(400);
+      const images = await Promise.all(imageRows.map((r) => toImageOut(ctx, r)));
+      const projectRows = await db
+        .select()
+        .from(schema.projects)
+        .orderBy(desc(schema.projects.updatedAt))
+        .limit(100);
+      return {
+        projects: projectRows.map((r) => ({
+          id: r.id,
+          title: r.title,
+          template: r.template,
+          status: r.status,
+          dataJson: r.dataJson,
+          updatedAt: r.updatedAt.toISOString(),
+        })),
+        images,
+      };
+    },
+  }),
+
+  uploadReference: defineAction({
+    description: "上传一张参考图并保存（锁定为资产后才进图片库）。",
+    request: z.object({
+      dataBase64: z.string().min(1).max(16_000_000),
+      mimeType: z.string().max(60),
+      filename: z.string().min(1).max(300),
+      width: z.number().int().positive().max(20000),
+      height: z.number().int().positive().max(20000),
+      refType: z.string().max(40),
+      note: z.string().max(2000),
+    }),
+    response: z.object({ image: imageOut }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const blobKey = `reference/${crypto.randomUUID()}`;
+      await ctx.blobs.put(blobKey, base64ToBytes(args.dataBase64), {
+        contentType: args.mimeType || "image/jpeg",
+      });
+      const [row] = await db
+        .insert(schema.images)
+        .values({
+          kind: "reference",
+          blobKey,
+          filename: args.filename,
+          mimeType: args.mimeType || "image/jpeg",
+          width: args.width,
+          height: args.height,
+          refType: args.refType,
+          note: args.note,
+        })
+        .returning();
+      if (!row) throw new Error("参考图保存失败");
+      ctx.invalidateQueries();
+      return { image: await toImageOut(ctx, row) };
+    },
+  }),
+
+  uploadVideo: defineAction({
+    description: "把在聊天里生成好的成片视频上传回填归档（上限约45MB）。",
+    request: z.object({
+      dataBase64: z.string().min(1).max(64_000_000),
+      mimeType: z.string().max(60),
+      filename: z.string().min(1).max(300),
+      note: z.string().max(500),
+    }),
+    response: z.object({ image: imageOut }),
+    async handler(ctx, args) {
+      if (!args.mimeType.startsWith("video/")) throw new Error("只能上传视频文件");
+      const db = ctx.db<typeof schema>();
+      const blobKey = `video/${crypto.randomUUID()}`;
+      await ctx.blobs.put(blobKey, base64ToBytes(args.dataBase64), {
+        contentType: args.mimeType,
+      });
+      const [row] = await db
+        .insert(schema.images)
+        .values({
+          kind: "video",
+          blobKey,
+          filename: args.filename,
+          mimeType: args.mimeType,
+          note: args.note,
+        })
+        .returning();
+      if (!row) throw new Error("成片保存失败");
+      ctx.invalidateQueries();
+      return { image: await toImageOut(ctx, row) };
+    },
+  }),
+
+  updateReferenceMeta: defineAction({
+    description: "更新参考图的参考类型与备注。",
+    request: z.object({
+      imageId: z.number().int().positive(),
+      refType: z.string().max(40),
+      note: z.string().max(2000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.images)
+        .set({ refType: args.refType, note: args.note })
+        .where(eq(schema.images.id, args.imageId));
+      return { ok: true };
+    },
+  }),
+
+  describeReference: defineAction({
+    description: "自动识图：把参考图转成文字描述并缓存，仅在生成带不了参考像素时兜底带入（有参考图时提示词不复述描述）。",
+    request: z.object({
+      imageId: z.number().int().positive(),
+      dataBase64: z.string().min(1).max(16_000_000),
+      mimeType: z.string().max(60),
+      refType: z.string().max(40),
+    }),
+    response: z.object({ description: z.string() }),
+    async handler(ctx, args) {
+      if (args.mimeType !== "image/jpeg" && args.mimeType !== "image/png") {
+        throw new Error("识图只支持 JPG/PNG 图片");
+      }
+      const focus =
+        args.refType.includes("角色")
+          ? "注意：这是一张三视图合图，同一只萌宠的正面、侧面、背面多个角度画在同一张图里，是同一只、不要当成多只。综合所有角度逐项写清这一只萌宠的：物种/品种/年龄感/体型、毛色花纹与分布（结合正/侧/背确认花纹在全身的位置）、眼睛颜色的准确色调与瞳孔图案、耳朵尾巴爪子的形状颜色、标志性毛发或斑纹位置、身上佩戴的衣物配饰的款式颜色、其他可识别特征。颜色写准确色调词，不要把浅色写深、不要把一种颜色写成另一种，并注明 do not change these colors"
+          : args.refType === "场景参考"
+            ? "逐项写清：地点、空间布局、家具与关键物件的位置、地面材质、光线方向与色温、氛围"
+            : "逐项写清：画风、线条、配色、质感和构图方式，以及道具的形状、颜色、材质";
+      const result = await ctx.inference.complete(
+        `这是一张生图参考图（${args.refType || "参考"}），后续生成必须严格照它复刻、不得擅自改动任何特征。请用英文写一段可直接拼进生图提示词的锁定描述，${focus}。颜色必须写准确色调词，不要把浅色写深、不要擅自改变任何颜色。只写画面内容本身，不要评价，不要提及「参考图」三个字。控制在 140 个英文词以内。`,
+        {
+          schema: z.object({ description: z.string() }),
+          images: [
+            {
+              dataBase64: args.dataBase64,
+              mimeType: args.mimeType,
+              filename: "reference.jpg",
+            },
+          ],
+          timeout_secs: 90,
+        },
+      );
+      const description = result.description.trim();
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.images)
+        .set({ description })
+        .where(eq(schema.images.id, args.imageId));
+      ctx.invalidateQueries();
+      return { description };
+    },
+  }),
+
+  runGenerate: defineAction({
+    description: "真实生成两张候选图（部分成功保留成功图）。资产图（角色三视图/空场景/道具）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
+    request: generateInput,
+    response: z.object({
+      slots: z.array(slotOut),
+      mode: z.string(),
+      promptPreview: z.string(),
+    }),
+    async handler(ctx, args) {
+      const count = Math.min(4, Math.max(1, args.count ?? 2));
+      const settled = await Promise.allSettled(
+        Array.from({ length: count }, (_, v) => generateOne(ctx, args, v)),
+      );
+      const slots = settled.map((s) =>
+        s.status === "fulfilled"
+          ? { ok: true, image: s.value, error: null }
+          : {
+              ok: false,
+              image: null,
+              error: s.reason instanceof Error ? s.reason.message : String(s.reason),
+            },
+      );
+      ctx.invalidateQueries();
+      return {
+        slots,
+        mode: "native",
+        promptPreview: assemblePrompt(args, 0),
+      };
+    },
+  }),
+
+  retrySlot: defineAction({
+    description: "单独重试生成两张候选中的某一版。",
+    request: generateInput.extend({ variation: z.number().int().min(0).max(3) }),
+    response: z.object({ slot: slotOut }),
+    async handler(ctx, args) {
+      const { variation, ...input } = args;
+      try {
+        const image = await generateOne(ctx, input, variation);
+        ctx.invalidateQueries();
+        return { slot: { ok: true, image, error: null } };
+      } catch (e) {
+        return {
+          slot: {
+            ok: false,
+            image: null,
+            error: e instanceof Error ? e.message : String(e),
+          },
+        };
+      }
+    },
+  }),
+
+  createProject: defineAction({
+    description: "新建一个流水线项目（按条/集存档，含当前步骤）。",
+    request: z.object({
+      title: z.string().trim().min(1).max(120),
+      template: z.string().max(80),
+      status: z.string().max(40),
+      dataJson: z.string().max(500_000),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // First-open race (two views at once) must not create duplicate projects.
+      const recent = await db.select().from(schema.projects).orderBy(desc(schema.projects.id)).limit(5);
+      const dupe = recent.find(
+        (r) => r.title === args.title && r.template === args.template && Date.now() - r.createdAt.getTime() < 15_000,
+      );
+      if (dupe) return { id: dupe.id };
+      const [row] = await db
+        .insert(schema.projects)
+        .values({ title: args.title, template: args.template, status: args.status, dataJson: args.dataJson })
+        .returning();
+      if (!row) throw new Error("新建项目失败");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  saveProject: defineAction({
+    description: "保存流水线项目的全部步骤数据、标题与状态。",
+    request: z.object({
+      id: z.number().int().positive(),
+      title: z.string().trim().min(1).max(120),
+      status: z.string().max(40),
+      dataJson: z.string().max(500_000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.projects)
+        .set({ title: args.title, status: args.status, dataJson: args.dataJson, updatedAt: new Date() })
+        .where(eq(schema.projects.id, args.id));
+      return { ok: true };
+    },
+  }),
+
+  deleteProject: defineAction({
+    description: "二次确认后删除一个流水线项目：项目数据、空间内该项目独占的图片/视频素材与素材准备数据一并删除，并启动助手任务递归删除助手电脑素材目录 ~/workspace/your_files/pet-factory/p<项目ID>/ 的全部文件，助手删完校验后用 confirmProjectDeleted 回写（界面轮询 getSaveStatus，status=deleted 才算目录删完）。confirmed 必须为 true（界面二次确认后才传）。",
+    request: z.object({
+      id: z.number().int().positive(),
+      confirmed: z.literal(true),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      directory: z.string(),
+      deletedImages: z.number(),
+      keptSharedImages: z.number(),
+      detail: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [project] = await db.select().from(schema.projects).where(eq(schema.projects.id, args.id));
+      if (!project) throw new Error("项目不存在（可能已删除）");
+      const directory = `~/workspace/your_files/pet-factory/p${args.id}/`;
+      const setStatus = async (status: string, detail: string) => {
+        const values = { projectId: args.id, status, detail, updatedAt: new Date() };
+        await db.insert(schema.saveStatus).values(values)
+          .onConflictDoUpdate({ target: schema.saveStatus.projectId, set: values });
+      };
+      // 空间服务端的文件系统是沙箱，删不到助手电脑的真实目录（与落盘同理），
+      // 递归删除必须由助手任务在真实磁盘上执行。先启动助手任务、启动成功
+      // 才删空间内数据：启动失败就什么都不删，用户可再点一次重试，不留孤儿目录。
+      // 状态先写 deleting，助手删完回写 deleted，避免回写被这里覆盖。
+      await setStatus("deleting", `助手正在递归删除素材目录 ${directory}`);
+      const message = `用户已在萌宠流水线空间里二次确认删除项目《${project.title}》（projectId=${args.id}）。请递归删除该项目在助手电脑上的整个素材目录，空间服务端删不到真实磁盘，必须由你执行。
+
+要删除的目录（只删这一个，不许动其他任何目录和文件）：${directory}
+里面可能有 assets/characters、assets/scenes、assets/props、keyframes、videos 等子目录与 manifest.json、素材清单.txt、分镜图、成片等全部文件，全部递归删除，连目录本身一起删掉。
+
+步骤：
+1. 先核对路径：把 ~ 展开为你的 home 目录，确认目标正是 ~/workspace/your_files/pet-factory/p${args.id} 这一个目录（项目 ID 对得上）。如果 p${args.id} 是符号链接，只删链接本身、不要跟随链接删它指向的位置。
+2. 目录存在就先数一下里面共有多少个文件，然后递归删除整个目录（rm -rf 该目录）；目录不存在就不用删。
+3. 校验：确认该目录已经不存在。
+4. 调用空间 ${ctx.slug} 的 confirmProjectDeleted 回写 {projectId:${args.id}, ok:true, detail:"已递归删除素材目录 ${directory}（共 N 个文件）"}；目录原本不存在则 detail 写「素材目录原本不存在，无需删除」；任一步失败则 ok:false 并在 detail 写清原因，不要谎报成功。
+只做删除与校验，不要动 pet-factory 下其他 p<项目ID> 目录，不要改空间里的其他项目。`;
+      const result = await ctx.agent.spawnTask(message, {
+        expectsAction: "confirmProjectDeleted",
+        dedupeKey: `pet-factory-delete-p${args.id}`,
+      });
+      if (!result.ok) {
+        await setStatus("delete-failed", `助手删除任务启动失败，项目未删除：${result.error}`);
+        throw new Error(`助手任务没启动起来，项目还没删：${result.error}。再点一次删除试试`);
+      }
+      // 空间内清理：该项目独占的图片/视频（锁定图、候选、封面、成片）连
+      // blob 一起删；被其他项目也引用的（导入 JSON 复制过来的）保留。
+      const mine = collectImageIds(project.dataJson);
+      const others = await db.select().from(schema.projects);
+      const shared = new Set<number>();
+      for (const other of others) {
+        if (other.id === args.id) continue;
+        for (const id of collectImageIds(other.dataJson)) shared.add(id);
+      }
+      const exclusive = [...mine].filter((id) => !shared.has(id));
+      const keptSharedImages = mine.size - exclusive.length;
+      let deletedImages = 0;
+      if (exclusive.length > 0) {
+        const rows = await db.select().from(schema.images)
+          .where(inArray(schema.images.id, exclusive));
+        for (const row of rows) {
+          try { await ctx.blobs.delete(row.blobKey); } catch { /* blob 已不在也算删掉 */ }
+        }
+        await db.delete(schema.images).where(inArray(schema.images.id, exclusive));
+        deletedImages = rows.length;
+      }
+      await db.delete(schema.materialExports)
+        .where(eq(schema.materialExports.projectId, args.id));
+      await db.delete(schema.keyframeChecks)
+        .where(eq(schema.keyframeChecks.projectId, args.id));
+      await db.delete(schema.projects).where(eq(schema.projects.id, args.id));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        directory,
+        deletedImages,
+        keptSharedImages,
+        detail: `项目已删除，空间内素材删了 ${deletedImages} 张${keptSharedImages > 0 ? `，${keptSharedImages} 张被其他项目共用已保留` : ""}；助手正在递归删除素材目录 ${directory}`,
+      };
+    },
+  }),
+
+  confirmProjectDeleted: defineAction({
+    description: "助手递归删除某项目素材目录 ~/workspace/your_files/pet-factory/p<项目ID>/ 并校验目录不存在后回写结果（ok 与说明），界面据此提示目录是否真的删完。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      ok: z.boolean(),
+      detail: z.string().max(2000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const values = {
+        projectId: args.projectId,
+        status: args.ok ? "deleted" : "delete-failed",
+        detail: args.detail || (args.ok ? "素材目录已递归删除" : "素材目录删除失败"),
+        updatedAt: new Date(),
+      };
+      await db.insert(schema.saveStatus).values(values)
+        .onConflictDoUpdate({ target: schema.saveStatus.projectId, set: values });
+      // 不 invalidateQueries：界面自己轮询 getSaveStatus 更新状态。
+      // 无差别失效会让客户端重拉整份 state（全部项目+图片），手机上
+      // 看起来像整页刷新重进，还会和进第7步自动检测形成循环。
+      return { ok: true };
+    },
+  }),
+
+  aiStage: defineAction({
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜/单场/单镜/重写运镜/一键补神态/发布包/资产增强提示词融合），结果由用户确认后才应用。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
+    request: z.object({
+      kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
+      template: z.string().max(80),
+      brief: z.string().max(4000),
+      context: z.string().max(14000),
+    }),
+    response: z.object({
+      options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string() })),
+      script: z.string(),
+      vision: z.string(),
+      scenes: z.array(
+        z.object({
+          title: z.string(),
+          action: z.string(),
+          dialogue: z.string(),
+          emotion: z.string(),
+        }),
+      ),
+      entities: z.array(
+        z.object({
+          category: z.string(),
+          name: z.string(),
+        }),
+      ),
+      shots: z.array(aiShot),
+      title: z.string(),
+      body: z.string(),
+      tags: z.string(),
+      pinned: z.string(),
+      coverText: z.string(),
+    }),
+    async handler(ctx, args) {
+      const empty =
+        "其余字段填空字符串（vision 只在想象稿/拆分镜任务里填）、options/scenes/shots/entities 填空数组。";
+      const task =
+        args.kind === "topic"
+          ? `生成 4 个不同的选题角度，每个填 options 一项：topic 选题、hook 开头钩子（前3秒抓人）、script 一句话剧情梗概（只是方向，不是剧本，下一步才写成一段完整故事）。角度要彼此明显不同。${empty}`
+          : args.kind === "script"
+            ? `写剧本：就是一段话，讲清楚这个故事就行。基于主题与选定选题方向创作；萌宠形象以参考图为准，故事里只写名字、性格和动作，不要描写毛色、眼色、配饰等外形（有参考图，文字复述是冗余）。
+script 填一段完整的故事，约150-300字，一段话写完（不要分段、不要标题、不要列表）：起因、经过、转折或笑点、结尾都讲清楚，让人读完就知道这条视频演什么；萌宠的性格和情绪变化在故事里自然带出来。开头第一句就要有画面感和钩子，能勾住人看下去。
+不要写场次、时间段、镜头景别运镜、字幕文案、叫声提示这些详细字段——那些是下一步分镜拆解的事，这一步只讲故事。例外：上下文内容方向是唱歌对口型/开口说话吐槽时，故事里要把关键歌词/台词写出来（唱什么、说什么、情绪怎么变），这是这个方向的灵魂。唱歌方向按主题里定的那首歌写（歌名歌手不要换、不要编造榜单名次），写清唱哪一段、为什么这首歌适合它唱；吐槽方向对象任意——时事热点、事物现象、生活里的一切都可以吐槽，不限定主人（也尽量别写主人）。即使上下文里有旧版的详细剧本，也不要照它的格式写，只写一段话故事。
+故事要能拍成 9:16 竖屏萌宠短视频：动作符合真实宠物习性、安全、无危险行为；多只萌宠时写清谁在做什么、不混淆。scenes 填空数组。${empty}`
+            : args.kind === "vision"
+              ? `只写成片想象稿，不拆分镜：基于剧本，先想象这条视频做好后的样子、从头到尾看一遍，把想象写进 vision 字段。shots/scenes 填空数组。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n表情克制：想象稿里大多数段落萌宠无表情自然平静，只标出1-3处真正的表情点（情绪转折/笑点/高潮），强度低、宠物真实尺度、不夸张拟人化。${empty}`
+              : args.kind === "scene"
+              ? `只重写用户指定的这一场，scenes 只填一场（title/action/dialogue/emotion），与前后场衔接。${empty}`
+              : args.kind === "storyboard"
+                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表情点、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。expression 按下面神态方法写：大多数镜写「无表情，自然状态」，只在想象稿标出的表情点写具体表情，强度默认低、克制真实。scene 写所用场景名称，subtitle 写后期字幕短句（每句不超过12字；长镜可以一句字幕对应其中一个落点，没有合适字幕填空），meow 写这一镜的声音：默认无人声无旁白、只写宠物叫声或环境声（没有填空）；但上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期配音+对口型：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 写嘴巴开合对口型，expression 与歌词/台词情绪对齐但仍克制（嘴型开合、眼神、歪头随句意变，不要夸张大表情）；注明后期配音，不要用宠物叫声代替台词歌词。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}
+${empty}`
+                : args.kind === "shot"
+                  ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，无表情镜就保持自然状态）。
+${EXPRESSION_GUIDE}
+${CAMERA_GUIDE}
+${empty}`
+                  : args.kind === "camera"
+                  ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；其余字段（duration/expression/action/scene/continuity/subtitle/meow/group）原样抄回，不要增删镜、不要改动作。景别配合神态：无表情/低强度长镜以看清动作空间为主（中景中近景即可，不要为了看脸硬推特写）；只有 expression 强度4-5的情绪转折镜才改近景或面部特写（脸占画面宽度一半以上）、camera 落点停在脸上。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、情绪转折/高潮镜自动近景或面部特写、急推/甩镜整组最多一次。
+${CAMERA_GUIDE}
+${empty}`
+                  : args.kind === "expression"
+                  ? `只为已有分镜补/重写神态，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：先判断这一镜到底需不需要表情——大多数镜不需要，写「无表情，自然状态」即可，不要给每镜都安情绪；只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3+2-3项具体面部动作+1-2项身体语言+变化触发点），克制真实不夸张。结合这一镜的动作、字幕、声音、成片想象稿和前后镜判断表情点落在哪；旧分镜里每镜都写满表情的要收回来，该无表情的改无表情，抽象词落成具体动作。shotSize 只在强度4-5的情绪转折镜时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
+${EXPRESSION_GUIDE}
+${empty}`
+                  : args.kind === "enhance"
+                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定与干净分离不让步。${empty}`
+                  : args.kind === "extract"
+                  ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
+                  : `生成抖音发布包：title 标题（一句话带宠物和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短）。${empty}`;
+      const result = await ctx.inference.complete(
+        `你是一个抖音萌宠短视频策划，正在做一条 9:16 竖屏萌宠短视频（萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、字幕后期添加）。
+${PET_PERSONA}
+用户要求：${args.brief || "做一条新的萌宠视频"}
+已有内容与锁定规则（必须遵守，不要推翻已确认决定）：
+${args.context}
+萌宠称呼（硬规则，通用版不预设萌宠）：只有上下文明确给了「本项目已选定的萌宠」名字，或用户要求/主题里自己写了名字，才用那个名字；否则一律用「小猫/小狗/萌宠」泛称，禁止编造具体名字，也禁止假设是之前项目/萌宠宇宙里的某只已有角色。
+任务：${task}
+${args.kind === "script" ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`,
+        {
+          schema: z.object({
+            options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string() })),
+            script: z.string(),
+            vision: z.string(),
+            scenes: z.array(
+              z.object({
+                title: z.string(),
+                action: z.string(),
+                dialogue: z.string(),
+                emotion: z.string(),
+              }),
+            ),
+            entities: z.array(
+              z.object({
+                category: z.string(),
+                name: z.string(),
+              }),
+            ),
+            shots: z.array(aiShot),
+            title: z.string(),
+            body: z.string(),
+            tags: z.string(),
+            pinned: z.string(),
+            coverText: z.string(),
+          }),
+          timeout_secs: 150,
+        },
+      );
+      return result;
+    },
+  }),
+
+
+  aiInspiration: defineAction({
+    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠拟人独立自主、尽量不出现主人。petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
+    request: z.object({
+      direction: z.string().max(40),
+      avoid: z.array(z.string().max(120)).max(60),
+      petNames: z.array(z.string().trim().min(1).max(60)).max(6).default([]),
+    }),
+    response: z.object({
+      ideas: z.array(z.object({
+        title: z.string(), theme: z.string(), hook: z.string(), why: z.string(),
+        duration: z.string(), difficulty: z.string(), direction: z.string(), basis: z.string(),
+      })),
+      searched: z.boolean(),
+      searchNote: z.string(),
+      sources: z.array(z.object({ title: z.string(), url: z.string() })),
+    }),
+    async handler(ctx, args) {
+      const DIRECTION_NAMES = ["治愈日常Vlog", "第一次挑战", "剧情短剧", "唱歌对口型", "卡点跳舞", "开口说话吐槽", "做饭做家务", "旅行打卡", "打工日常", "双宠互动", "变装秀", "知识小课堂", "节日热点"];
+      const picked = DIRECTION_NAMES.includes(args.direction) ? args.direction : "随机";
+      const petNames = [...new Set(args.petNames.map((n) => n.trim()).filter(Boolean))].slice(0, 6);
+
+      /* 先联网搜索再想（用户硬要求）：按方向搜当前抖音热点，
+         搜索结果喂给模型，灵感必须落在搜到的热点/歌曲上。 */
+      const QUERIES: Record<string, string[]> = {
+        "唱歌对口型": ["抖音热歌榜 本周热门歌曲排行 歌名歌手", "QQ音乐 抖音排行榜 当前热歌", "抖音热门BGM 最近火的歌 本月"],
+        "卡点跳舞": ["抖音热门BGM 卡点舞 最近火的歌", "抖音热歌榜 本周热门歌曲"],
+        "开口说话吐槽": ["抖音今日热点 热梗 热搜", "最近网络热梗 吐槽 热点话题"],
+        "节日热点": ["抖音今日热点 热搜话题", "最近节日 节气 网络热梗"],
+        "随机": ["抖音 AI萌宠 爆款选题 最近", "抖音今日热点 热梗 热搜"],
+      };
+      const queries = QUERIES[picked] ?? [`抖音 AI萌宠 ${picked} 爆款`, `抖音 ${picked} 热门选题 最近`];
+      const since = new Date(Date.now() - 45 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      let digest = "";
+      let sources: { title: string; url: string }[] = [];
+      let searched = false;
+      try {
+        const results = await Promise.all(queries.map((q) =>
+          ctx.tool.web_search(q, { language_code: "zh", since, timeout_secs: 60 })
+            .catch(() => null),
+        ));
+        const lines: string[] = [];
+        const seenUrl = new Set<string>();
+        for (const [qi, r] of results.entries()) {
+          if (!r) continue;
+          for (const item of (r.content.results ?? []).slice(0, 8)) {
+            const title = (item.title ?? "").trim();
+            const snippet = (item.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 420);
+            if (!title && !snippet) continue;
+            lines.push(`[搜索${qi + 1}「${queries[qi]}」] ${title}${item.published_at ? `（${item.published_at}）` : ""}：${snippet}`);
+            const url = (item.url ?? "").trim();
+            if (url && title && !seenUrl.has(url) && sources.length < 6) {
+              seenUrl.add(url);
+              sources.push({ title: title.slice(0, 80), url });
+            }
+          }
+        }
+        digest = lines.join("\n").slice(0, 9000);
+        searched = digest.length > 200;
+      } catch {
+        searched = false;
+      }
+      const searchNote = searched
+        ? `已联网搜索：${queries.join("；")}。灵感按搜到的当前热点/歌曲想，每张卡的「依据」写明用了哪个热点或哪首歌。`
+        : `这次联网搜索没拿到可用结果（搜的是：${queries.join("；")}），下面 3 张是按通用爆款形态想的兜底，未核实当前热点/榜单，卡片「依据」会如实标注；点「换一批」可重试搜索。`;
+
+      const ideaSchema = z.object({
+        ideas: z.array(z.object({
+          title: z.string(), theme: z.string(), hook: z.string(), why: z.string(),
+          duration: z.string(), difficulty: z.string(), direction: z.string(), basis: z.string(),
+        })),
+      });
+      const result = await ctx.inference.complete(
+        `你是一个抖音 AI 萌宠短视频策划，正在帮用户想下一条拍什么（9:16 竖屏、萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、字幕后期添加）。
+${PET_PERSONA}
+爆款形态参考：AI 萌宠已从日常升级到剧情短剧（宫斗/职场逆袭/家庭情感、系列连载播放量最高），卡点跳舞、开口说话/唱歌对口型、做饭做家务拟人日常、旅行自拍打卡、打工日常、双宠互动、英语启蒙小课堂也都跑出过爆款。同质化警告：猫挤地铁、猫做饭、猫打工这类模板化套路已经很难拿流量——每个灵感必须带一个差异化钩子（具体场景、反差身份、出人意料的转折或情绪点），不要套模板、不要换个道具重演老梗。
+${searched
+  ? `联网搜索结果（刚刚搜的，灵感必须基于这里的真实热点/歌曲/爆款选题来想，不要凭记忆编当前热点）：
+${digest}
+ grounding 硬规则：歌名、歌手、热点词条、热梗只能用上面搜索结果里真实出现的；搜索结果里没写的榜单名次、播放量、热度数字一律不要编（不要写「热歌榜第X名」除非搜索结果原文写了）。每张卡 basis 写清依据：用了哪个热点/哪首歌/哪个爆款选题，来自哪条搜索结果的标题。`
+  : "注意：这次联网搜索失败、没有搜索结果可用。不要假装知道当前热歌榜/热点，不要编造榜单名次和当前热梗；按通用爆款形态想，每张卡 basis 如实写「未联网核实，按通用爆款形态想的兜底」。" }
+方向库（direction 字段只能填这些名字之一）：${DIRECTION_NAMES.join("、")}。
+${picked === "随机" ? "用户选了随机：3 张卡从方向库里混搭，3 张分属不同方向，每张 direction 填它所属的方向名。" : `用户选了方向「${picked}」：3 张卡全部属于这个方向，direction 都填「${picked}」，但角度、场景、情绪要彼此明显不同。`}
+${picked === "唱歌对口型" ? "唱歌方向硬规则：3 张卡各对应一首不同的当前抖音热歌（从搜索结果里选真实出现的歌），theme 里写清《歌名》-歌手，why 写清为什么适合萌宠唱（旋律/歌词情绪/反差），hook 写对口型段落建议（唱副歌哪句、什么表情和身体律动、镜头怎么拍），basis 写这首歌在搜索结果里的出处。选歌优先级（硬规则）：先从标题/内容明确是当前榜单的搜索结果里选——热歌榜、抖音排行榜、本周/本月热门、当前热门声音这类来源列出的歌；「热歌600首」「热门歌曲大合集」这类泛收录合集不能证明歌曲在当前热歌榜上，只能在当前榜单来源里凑不够3首时兜底，且 basis 必须明说「当前榜单来源歌曲不足，此歌来自泛热歌合集兜底、未证明在当前热歌榜」。不要三张用同一首歌，不要用搜索结果里没有的歌冒充当前热歌。" : ""}
+${picked === "开口说话吐槽" ? "吐槽方向硬规则：吐槽对象任意——时事热点、事物现象、生活里的一切都可以（天气、物价、堵车、手机、自己上班的日常、网络热梗……），不限定主人，也尽量不要出现主人；3 张卡吐槽对象要彼此不同，优先结合搜索结果里的当前热点/热梗，台词短、奶声奶气、笑点在反差，theme/hook 里点明吐槽谁、第一句台词是什么。" : ""}
+${petNames.length > 0 ? `萌宠称呼（硬规则）：用户已在本项目选定萌宠：${petNames.join("、")}。标题、主题、钩子、为什么容易火里就用${petNames.length > 1 ? "这些名字" : `「${petNames[0]}」这个名字`}称呼它，不要改名、不要现编昵称，也禁止出现任何其他萌宠名字（不要假设宇宙库/之前项目里还有别的萌宠）。` : "萌宠称呼（硬规则）：用户还没选定萌宠（第1步跳过或没命名），标题、主题、钩子、为什么容易火里一律只用「小猫/小狗/小兔子/萌宠」这类泛称，禁止出现任何具体萌宠名字，也不要给萌宠现起昵称（团子、豆豆这类也不行）；双宠互动就写「两只小猫」「小猫和小狗」。" }
+${args.avoid.length > 0 ? `这些灵感已经出过了，不要重复、也不要换个说法重演：${args.avoid.join("；")}。` : ""}
+生成恰好 3 张灵感卡，每张填：title 标题（短、抓眼，像抖音标题）；theme 一句话主题（可直接当制作输入，说清谁做什么、看点在哪，约20-40字；唱歌方向 theme 必须含《歌名》-歌手）；hook 开头钩子（前3秒画面或第一句话，怎么勾住人）；why 为什么容易火（一句，说清情绪/反差/共鸣/连载性在哪）；duration 建议时长（如「约30秒」）；difficulty 制作难度（简单/中等/较难，后面跟一句原因，如「中等：要两个场景」）；direction 所属方向名；basis 依据的热点/歌曲/爆款选题及出处（一句）。
+灵感要能真拍成萌宠短视频：动作符合拟人设定、安全无危险；唱歌/说话方向要在 theme 或 hook 里点明唱什么/说什么。简体中文，只说核心不啰嗦。`,
+        { schema: ideaSchema, timeout_secs: 180 },
+      );
+      return {
+        ideas: result.ideas.slice(0, 3).map((i) => ({ ...i, direction: DIRECTION_NAMES.includes(i.direction) ? i.direction : (picked === "随机" ? "治愈日常Vlog" : picked) })),
+        searched,
+        searchNote,
+        sources,
+      };
+    },
+  }),
+  matchReusableAssets: defineAction({
+    description: "资产锁定前优先检查可复用旧资产：把本项目需要的资产与之前项目已锁定的资产（角色/场景/道具）做语义匹配，判断哪些是同一事物可复用，返回候选与理由；只提示不自动套用，由用户选择确认后才复制。",
+    request: z.object({
+      needed: z.array(z.object({
+        id: z.string().max(80),
+        kind: z.enum(["角色", "场景", "道具"]),
+        name: z.string().min(1).max(120),
+        context: z.string().max(600),
+      })).min(1).max(30),
+      candidates: z.array(z.object({
+        key: z.string().max(120),
+        kind: z.enum(["角色", "场景", "道具"]),
+        name: z.string().min(1).max(120),
+        projectTitle: z.string().max(200),
+      })).min(1).max(120),
+    }),
+    response: z.object({
+      matches: z.array(z.object({
+        assetId: z.string(),
+        candidateKey: z.string(),
+        score: z.number(),
+        reason: z.string(),
+      })),
+    }),
+    async handler(ctx, args) {
+      const neededText = args.needed
+        .map((n) => `- assetId=${n.id} [${n.kind}]「${n.name}」${n.context ? ` 上下文：${n.context}` : ""}`)
+        .join("\n");
+      const candText = args.candidates
+        .map((c) => `- candidateKey=${c.key} [${c.kind}]「${c.name}」（来自项目《${c.projectTitle}》）`)
+        .join("\n");
+      const result = await ctx.inference.complete(
+        `你在帮一个萌宠短视频流水线做「资产复用匹配」：用户长期创作同一个萌宠宇宙，同一角色/场景/道具在新项目里应该复用之前锁定的资产图，保持一致，而不是重新生成一个长得不一样的。
+
+本项目需要定素材的资产：
+${neededText}
+
+之前项目已锁定的资产（可复用候选）：
+${candText}
+
+判断每项需要的资产与哪些候选是「同一事物」：同名、近义说法、同一地点/同一件道具的不同叫法都算（如「客厅」与「客厅沙发区」、「小黄鸭」与「黄色橡皮鸭」、「游泳馆浅水区」与「游泳馆浅水池边」可能是同一场景）。规则：
+- 类型必须相同（角色对角色、场景对场景、道具对道具），类型不同绝不匹配。
+- 保守判断：只是同类但明显是不同事物（如两只不同的猫、两个不同房间）不要匹配；拿不准就不要报，宁缺毋滥，用户还能在宇宙资产库手动挑。
+- 结合上下文判断：上下文里出现的场景/用法与候选名字指向同一地点/物件时提高分数。
+- score 0-100：同名或几乎确定同一事物 90-100，很可能是同一事物 75-89，有可能 60-74；低于 60 不要报。
+- 每项需要的资产最多报 3 个候选，按分数从高到低。
+- reason 一句中文说明为什么是同一事物（如「同名角色」「同一游泳馆浅水区，叫法略不同」）。
+- assetId 与 candidateKey 必须原样抄上面给的值，不要编造。没有可复用的就返回空数组。`,
+        {
+          schema: z.object({
+            matches: z.array(z.object({
+              assetId: z.string(),
+              candidateKey: z.string(),
+              score: z.number(),
+              reason: z.string(),
+            })),
+          }),
+          timeout_secs: 90,
+        },
+      );
+      const neededIds = new Set(args.needed.map((n) => n.id));
+      const candKeys = new Set(args.candidates.map((c) => c.key));
+      const kindOfNeeded = new Map(args.needed.map((n) => [n.id, n.kind]));
+      const kindOfCand = new Map(args.candidates.map((c) => [c.key, c.kind]));
+      return {
+        matches: result.matches
+          .filter((m) => neededIds.has(m.assetId) && candKeys.has(m.candidateKey)
+            && kindOfNeeded.get(m.assetId) === kindOfCand.get(m.candidateKey)
+            && m.score >= 60)
+          .map((m) => ({ ...m, score: Math.min(100, Math.round(m.score)), reason: m.reason.slice(0, 120) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 90),
+      };
+    },
+  }),
+
+  exportLockedAssets: defineAction({
+    description: "拉取某项目全部锁定资产图的素材清单（编号/中文名/类型/目标路径/manifest/dataReady 是否已备好图片数据），助手再用 exportMaterialData 逐张拉取图片 base64 后写入真实目录 ~/workspace/your_files/pet-factory/p<项目ID>/。复用自之前项目的资产带 reusedFrom（源项目/原编号/原名字/原路径）与 copyFrom，保存时按 copyFrom → fullPath 复制成独立副本（源文件在就直接复制核对，不在就用拉取的图片数据写入目标），源项目删除不影响本项目。分镜图由助手选定后直接存到该目录 keyframes/、不上传回工作台，manifest 里逐镜列分镜图目标路径与是否已保存（以 keyframes/ 目录自动检测为准）；keyframes 数组只含空间里确有图片的旧版分镜图与选定封面（cover/cover.png）；manifest 还列封面与每组回传视频 videos/groupXX.mp4。",
+    request: z.object({ projectId: z.number().int().positive() }),
+    response: z.object({
+      projectId: z.number(),
+      projectTitle: z.string(),
+      shortId: z.string(),
+      directory: z.string(),
+      assets: z.array(materialEntryOut),
+      keyframes: z.array(materialEntryOut),
+      manifestJson: z.string(),
+      manifestText: z.string(),
+    }),
+    async handler(ctx, args) {
+      return buildMaterials(ctx, args.projectId);
+    },
+  }),
+
+  // 素材落盘的真实通道：空间服务端的文件系统是沙箱，写同名路径到不了
+  // 助手电脑（已实测假阳性）。原图本就在助手电脑的空间 blobs 目录里，
+  // 正常保存由助手一条脚本直读 blobs 并行转 PNG 落盘（requestAssistantSave
+  // mode=direct）；下面分片上传/拉取只是直存失败时的兜底通道。
+  // 只有助手校验后 confirmSavedToDisk 回写，界面才显示已保存。
+  uploadMaterialChunk: defineAction({
+    description: "兜底通道：分片上传一张锁定素材图 base64（WebP/JPEG 原图优先、单片上限 900k 字符，供助手随后拉取转 PNG 落盘）；chunkIndex=0 重置该编号，isLast=true 表示传完。正常保存走 requestAssistantSave 直存通道，不需要先上传。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      code: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/),
+      relativePath: z.string().regex(/^(assets\/(characters|scenes|props)|keyframes|cover)\/[A-Za-z0-9][A-Za-z0-9._-]*\.png$/),
+      chunkIndex: z.number().int().min(0).max(500),
+      isLast: z.boolean(),
+      mimeType: z.enum(["image/png", "image/webp", "image/jpeg"]).optional(),
+      dataBase64: z.string().max(900_000),
+    }),
+    response: z.object({ ok: z.boolean(), totalChars: z.number(), complete: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [project] = await db.select().from(schema.projects).where(eq(schema.projects.id, args.projectId));
+      if (!project) throw new Error("项目不存在");
+      const [current] = await db
+        .select({ dataBase64: schema.materialExports.dataBase64 })
+        .from(schema.materialExports)
+        .where(and(
+          eq(schema.materialExports.projectId, args.projectId),
+          eq(schema.materialExports.code, args.code),
+        ));
+      const data = args.chunkIndex === 0 ? args.dataBase64 : (current?.dataBase64 ?? "") + args.dataBase64;
+      if (data.length > 24_000_000) throw new Error("素材图片过大");
+      const values = {
+        projectId: args.projectId,
+        code: args.code,
+        relativePath: args.relativePath,
+        mimeType: args.mimeType ?? "image/png",
+        dataBase64: data,
+        complete: args.isLast ? 1 : 0,
+        updatedAt: new Date(),
+      };
+      await db
+        .insert(schema.materialExports)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [schema.materialExports.projectId, schema.materialExports.code],
+          set: values,
+        });
+      return { ok: true, totalChars: data.length, complete: args.isLast };
+    },
+  }),
+
+  exportMaterialData: defineAction({
+    description: "兜底通道：按编号拉取一张已备好素材图 base64（mimeType 可能是 WebP/JPEG，解码后转 PNG 写入 relativePath；length 上限 1200000，普通图一张一次拉完）。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      code: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/),
+      offset: z.number().int().min(0).max(24_000_000).optional(),
+      length: z.number().int().min(1).max(1_200_000).optional(),
+    }),
+    response: z.object({
+      code: z.string(),
+      relativePath: z.string(),
+      fullPath: z.string(),
+      mimeType: z.string(),
+      totalChars: z.number(),
+      offset: z.number(),
+      dataBase64: z.string(),
+      done: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.materialExports)
+        .where(and(
+          eq(schema.materialExports.projectId, args.projectId),
+          eq(schema.materialExports.code, args.code),
+        ));
+      if (!row || row.complete !== 1) {
+        throw new Error(`素材 ${args.code} 还没准备好：先在工作台点「准备并交给助手保存」`);
+      }
+      const offset = args.offset ?? 0;
+      const length = args.length ?? 1_200_000;
+      const slice = row.dataBase64.slice(offset, offset + length);
+      return {
+        code: row.code,
+        relativePath: row.relativePath,
+        fullPath: `~/workspace/your_files/pet-factory/p${args.projectId}/${row.relativePath}`,
+        mimeType: row.mimeType,
+        totalChars: row.dataBase64.length,
+        offset,
+        dataBase64: slice,
+        done: offset + slice.length >= row.dataBase64.length,
+      };
+    },
+  }),
+
+  requestAssistantSave: defineAction({
+    description: "把锁定素材交给助手落盘到真实目录 ~/workspace/your_files/pet-factory/p<项目ID>/。mode=direct（默认、快速通道）：助手一条脚本直接从空间 blobs 素材库（~/workspace/ts-spaces/<slug>/blobs/，原图 WebP/JPEG 就在助手电脑上）4 线程并行转 PNG 写入目标路径并校验，不经手机上传、不拉 base64；复用资产优先从源项目目录复制。mode=upload（兜底）：客户端已把图分片上传备好时，助手用 exportMaterialData 大分片拉取解码转 PNG 落盘。codes 限定只交这几张；已确认存入助手电脑的（快照编号/路径/imageId 全匹配）服务端自动滤掉不重复交，全部已存时 total=0 不启动任务。交给助手时快照这批，confirmSavedToDisk 按 savedPaths 逐张记已存。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      which: z.enum(["assets", "keyframes", "all"]),
+      codes: z.array(z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/)).max(60).optional(),
+      mode: z.enum(["direct", "upload"]).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      spawned: z.boolean(),
+      total: z.number(),
+      directory: z.string(),
+      detail: z.string(),
+    }),
+    async handler(ctx, args) {
+      const materials = await buildMaterials(ctx, args.projectId);
+      const allEntries = args.which === "assets" ? materials.assets
+        : args.which === "keyframes" ? materials.keyframes
+        : [...materials.assets, ...materials.keyframes];
+      const wanted = args.codes && args.codes.length > 0
+        ? allEntries.filter((e) => args.codes!.includes(e.code))
+        : allEntries;
+      if (wanted.length === 0) throw new Error("还没有锁定的图片可保存");
+      const db = ctx.db<typeof schema>();
+      const [statusRow] = await db.select().from(schema.saveStatus)
+        .where(eq(schema.saveStatus.projectId, args.projectId));
+      // 已存的不重复交：快照编号+imageId+路径主干全匹配才算已存，
+      // 换图/改名后 imageId 或路径变了会自动重新进入待存。
+      const savedSnaps = parseSnapshots(statusRow?.savedJson);
+      const entries = wanted.filter((e) => !savedSnaps.some(
+        (s) => s.code === e.code && s.imageId === e.imageId
+          && pathKey(s.fullPath) === pathKey(e.fullPath),
+      ));
+      if (entries.length === 0) {
+        return { ok: true, spawned: false, total: 0, directory: materials.directory, detail: "已全部存入助手电脑" };
+      }
+      const mode = args.mode ?? "direct";
+      const setStatus = async (status: string, detail: string) => {
+        // 快照这一批待确认的素材，与上一批未确认的合并（后台增量存
+        // 可能与手动保存衔接，确认时两批都能对上）；已确认的
+        // savedJson 不动，部分成功时待存数字只减确认的那几张。
+        const pending = mergeSnapshots(
+          parseSnapshots(statusRow?.pendingJson), entries.map(snapshotOf),
+        );
+        const values = {
+          projectId: args.projectId, status, detail,
+          pendingJson: JSON.stringify(pending),
+          updatedAt: new Date(),
+        };
+        await db.insert(schema.saveStatus).values(values)
+          .onConflictDoUpdate({ target: schema.saveStatus.projectId, set: values });
+      };
+      await setStatus("running", `助手落盘中（待存 ${entries.length} 张）`);
+      const list = entries.map((e) =>
+        `- ${e.code} [${e.kind}] ${e.name || "未命名"} → ${e.fullPath}${e.reusedFrom ? `（复用自 p${e.reusedFrom.projectId} ${e.reusedFrom.code}，复制源：${e.reusedFrom.sourcePath}）` : ""}`,
+      ).join("\n");
+      let message: string;
+      if (mode === "direct") {
+        // 快速通道：原图本就在助手电脑的空间 blobs 目录里（生成/上传时
+        // 已落盘），一条脚本 4 线程并行转 PNG 写目标路径+校验，
+        // 不走手机分片上传、也不把 base64 拉进助手上下文——旧通道
+        // 10 张图要手机转 PNG 上传约 150 片、助手再逐片拉约 77 次。
+        const scriptEntries = entries.map((e) => ({
+          code: e.code, blobKey: e.blobKey, fullPath: e.fullPath,
+          copyFrom: e.copyFrom,
+        }));
+        const script = [
+          "import json,os,shutil,sqlite3,time",
+          "from concurrent.futures import ThreadPoolExecutor",
+          "from PIL import Image",
+          `ENTRIES=json.loads(${JSON.stringify(JSON.stringify(scriptEntries))})`,
+          `MANIFEST=json.loads(${JSON.stringify(JSON.stringify(materials.manifestJson))})`,
+          `MANIFEST_TXT=json.loads(${JSON.stringify(JSON.stringify(materials.manifestText))})`,
+          `DIR=os.path.expanduser(${JSON.stringify(materials.directory)})`,
+          `BLOBS=os.path.expanduser(${JSON.stringify(`~/workspace/ts-spaces/${ctx.slug}/blobs`)})`,
+          "t0=time.time()",
+          "con=sqlite3.connect('file:'+os.path.join(BLOBS,'index.sqlite')+'?mode=ro',uri=True)",
+          "objects=dict(con.execute('select key,object_id from blobs').fetchall())",
+          "def save_png(src,dst):",
+          "    os.makedirs(os.path.dirname(dst),exist_ok=True)",
+          "    with Image.open(src) as im:",
+          "        im=im.convert('RGBA' if im.mode in ('RGBA','LA') or 'transparency' in im.info else 'RGB')",
+          "        im.save(dst,'PNG',compress_level=1)",
+          "    with Image.open(dst) as v: v.verify()",
+          "    if os.path.getsize(dst)<=0: raise IOError('empty file')",
+          "def job(e):",
+          "    dst=os.path.expanduser(e['fullPath'])",
+          "    try:",
+          "        src_copy=os.path.expanduser(e['copyFrom']) if e.get('copyFrom') else None",
+          "        if src_copy and os.path.isfile(src_copy) and os.path.abspath(src_copy)!=os.path.abspath(dst):",
+          "            os.makedirs(os.path.dirname(dst),exist_ok=True)",
+          "            if src_copy.lower().endswith('.png'):",
+          "                shutil.copyfile(src_copy,dst)",
+          "                with Image.open(dst) as v: v.verify()",
+          "            else: save_png(src_copy,dst)",
+          "        else:",
+          "            oid=objects.get(e['blobKey'])",
+          "            if not oid: raise FileNotFoundError('blob not in index: '+e['blobKey'])",
+          "            src=os.path.join(BLOBS,'objects',oid[:2],oid)",
+          "            if not os.path.isfile(src): raise FileNotFoundError('blob file missing: '+src)",
+          "            save_png(src,dst)",
+          "        return {'code':e['code'],'path':e['fullPath'],'bytes':os.path.getsize(dst)}",
+          "    except Exception as ex:",
+          "        return {'code':e['code'],'error':str(ex)}",
+          "with ThreadPoolExecutor(4) as ex: results=list(ex.map(job,ENTRIES))",
+          "os.makedirs(DIR,exist_ok=True)",
+          "open(os.path.join(DIR,'manifest.json'),'w',encoding='utf-8').write(MANIFEST)",
+          "open(os.path.join(DIR,'素材清单.txt'),'w',encoding='utf-8').write(MANIFEST_TXT)",
+          "saved=[r['path'] for r in results if 'path' in r]",
+          "failed=[{'code':r['code'],'error':r['error']} for r in results if 'error' in r]",
+          "print(json.dumps({'saved':saved,'failed':failed,'elapsed':round(time.time()-t0,2)},ensure_ascii=False))",
+        ].join("\n");
+        message = `把萌宠流水线项目《${materials.projectTitle}》（projectId=${args.projectId}）的锁定素材保存到助手电脑真实目录 ${materials.directory}，共 ${entries.length} 张：
+${list}
+
+原图就在你电脑的空间 blobs 素材库里，不用上传、不用拉 base64。立即用 exec 跑下面这条现成脚本（原样复制整段，含 heredoc）：
+
+python3 - <<'PYEOF'
+${script}
+PYEOF
+
+脚本会 4 线程并行把每张原图转 PNG 写入目标路径（复用资产先从源项目目录复制成独立副本，源不在再用空间里复制好的原图）、逐张校验、写 manifest.json 与素材清单.txt，最后打印一行 JSON：saved 是写好校验过的完整路径，failed 是失败编号与原因。
+拿到输出后立刻调用 confirmSavedToDisk 回写 {projectId:${args.projectId}, ok:(failed 为空), savedPaths:saved, detail:"已保存并校验 N 张（脚本耗时 X 秒）"或写清哪张失败什么原因}，然后结束。不要逐张读图、不要改脚本、不要做其他任何事。`;
+      } else {
+        // 兜底通道：直存没成的那几张，客户端已把 WebP/JPEG 原图
+        // 分片上传备好；大分片拉取（普通图一张一次），4 张并行。
+        message = `把萌宠流水线项目《${materials.projectTitle}》（projectId=${args.projectId}）的锁定素材保存到助手电脑真实目录 ${materials.directory}，共 ${entries.length} 张：
+${list}
+
+这几张走兜底通道：客户端已把原图（WebP/JPEG）分片上传备好。步骤：
+1. 并行拉取（同时最多 4 张）：用 artifact.invoke_action 调用空间 ${ctx.slug} 的 exportMaterialData，参数 {projectId:${args.projectId}, code:"<编号>", offset:0, length:1200000}；done=false 时 offset+=本次 dataBase64 长度 继续拉同一张，直到 done=true。
+2. 每张把各片 dataBase64 按序拼接、base64 解码后用 PIL 打开转 PNG（compress_level=1）写入该素材完整路径（~ 展开为 home，父目录不存在先创建）；带复用复制源且源文件在的，先直接复制源文件（独立副本不是软链接）。逐张校验文件存在、大小>0、能打开。
+3. 把 manifest.json 与 素材清单.txt 写到 ${materials.directory}，内容分别如下：
+--- manifest.json ---
+${materials.manifestJson}
+--- 素材清单.txt ---
+${materials.manifestText}
+4. 调用 confirmSavedToDisk 回写 {projectId:${args.projectId}, ok:(全部成功), savedPaths:[真正写好校验过的完整路径], detail:"已保存并校验 N 张"或写清哪张失败什么原因}。不要谎报成功，不要生成分镜图、不要改项目内容。`;
+      }
+      const result = await ctx.agent.spawnTask(message, {
+        expectsAction: "confirmSavedToDisk",
+        dedupeKey: `pet-factory-save-p${args.projectId}-${mode}-${entries.map((e) => `${e.code}:${e.imageId}`).join(".")}`,
+      });
+      if (!result.ok) {
+        await setStatus("prepared", `助手任务启动失败：${result.error}`);
+        return { ok: true, spawned: false, total: entries.length, directory: materials.directory, detail: result.error };
+      }
+      return { ok: true, spawned: true, total: entries.length, directory: materials.directory, detail: "助手落盘中" };
+    },
+  }),
+
+  confirmSavedToDisk: defineAction({
+    description: "助手把素材写入真实目录并校验后回写保存结果（ok 与已保存路径 savedPaths），空间按 savedPaths 逐张把对应锁定资产记为已存入助手电脑（快照编号/路径/imageId/blobKey），界面待存张数据此递减；部分成功时 ok=false 但 savedPaths 里真正存好的仍逐张记已存，未确认的留在待确认批次里。partial=true 表示这只是中途进度回写（还有批次在落盘），状态保持 running。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      ok: z.boolean(),
+      savedPaths: z.array(z.string().max(400)).max(60),
+      detail: z.string().max(2000),
+      partial: z.boolean().optional(),
+    }),
+    response: z.object({ ok: z.boolean(), savedAssets: z.array(savedSnapshotOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.saveStatus)
+        .where(eq(schema.saveStatus.projectId, args.projectId));
+      const confirmedKeys = new Set(args.savedPaths.map(pathKey));
+      // 只认交给助手的那批快照（pendingJson）；没有 pending 记录时
+      // （助手手动拉取落盘后回写）按当前锁定资产清单匹配路径。
+      let batch = parseSnapshots(row?.pendingJson);
+      if (batch.length === 0 && confirmedKeys.size > 0) {
+        const materials = await buildMaterials(ctx, args.projectId).catch(() => null);
+        batch = (materials?.assets ?? []).map(snapshotOf);
+      }
+      const confirmed = batch.filter(
+        (s) => s.relativePath.startsWith("assets/") && confirmedKeys.has(pathKey(s.fullPath)),
+      );
+      const savedAssets = mergeSnapshots(parseSnapshots(row?.savedJson), confirmed);
+      // 未确认的留在 pending 里（下一轮兜底/重试还能对上），
+      // 不整批清掉；全部确认完 pending 自然为空。
+      const stillPending = batch.filter((s) => !confirmedKeys.has(pathKey(s.fullPath)));
+      const values = {
+        projectId: args.projectId,
+        status: args.partial ? "running" : args.ok ? "done" : "failed",
+        detail: args.detail || (args.ok ? `已保存并校验 ${args.savedPaths.length} 张` : "保存失败"),
+        savedJson: JSON.stringify(savedAssets),
+        pendingJson: JSON.stringify(stillPending),
+        updatedAt: new Date(),
+      };
+      await db.insert(schema.saveStatus).values(values)
+        .onConflictDoUpdate({ target: schema.saveStatus.projectId, set: values });
+      // 不 invalidateQueries（理由同 confirmProjectDeleted）：保存状态
+      // 由界面轮询 getSaveStatus 局部更新，存完停留在原地，不整页刷新。
+      return { ok: true, savedAssets };
+    },
+  }),
+
+  getSaveStatus: defineAction({
+    description: "查询某项目素材保存/删除到助手电脑的真实状态（idle/running/prepared/done/failed，或删除的 deleting/deleted/delete-failed，与说明），并返回逐张已确认存入助手电脑的锁定资产快照 savedAssets（编号/路径/imageId/blobKey），界面据此算待存张数。旧数据只有整批 done 记录时，按当前锁定图一次性迁移为逐张已存快照。",
+    request: z.object({ projectId: z.number().int().positive() }),
+    response: z.object({
+      status: z.string(),
+      detail: z.string(),
+      updatedAt: z.string().nullable(),
+      savedAssets: z.array(savedSnapshotOut),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.saveStatus)
+        .where(eq(schema.saveStatus.projectId, args.projectId));
+      let savedAssets = parseSnapshots(row?.savedJson);
+      // 旧版只有整批 done（如「已保存并校验4张」）没有逐张记录：
+      // 按现在锁定的图一次性快照为已存，之后换图才重新变待存。
+      if (row && row.status === "done" && savedAssets.length === 0) {
+        const materials = await buildMaterials(ctx, args.projectId).catch(() => null);
+        if (materials && materials.assets.length > 0) {
+          savedAssets = materials.assets.map(snapshotOf);
+          await db.update(schema.saveStatus)
+            .set({ savedJson: JSON.stringify(savedAssets) })
+            .where(eq(schema.saveStatus.projectId, args.projectId));
+        }
+      }
+      return {
+        status: row?.status ?? "idle",
+        detail: row?.detail ?? "",
+        updatedAt: row ? row.updatedAt.toISOString() : null,
+        savedAssets,
+      };
+    },
+  }),
+
+  requestKeyframeCheck: defineAction({
+    description: "快速检测分镜图是否已保存：只查 ~/workspace/your_files/pet-factory/p<项目ID>/keyframes/Kxx-shotxx.png 等文件是否存在且大小>0，不读图不看内容。自动调用（进入分镜图步）只查未保存的镜、已确认存在的默认仍在，全部已保存时直接回上次结果不启动任务；手动「重新检测」force=true 才全量核对（含文件被删感知）。需要查时启动极简助手任务：一条命令批量 stat 待查文件后立刻 confirmKeyframeCheck 回写。响应 presentCodes 是上次检测结果，界面先秒显、后台更新。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      force: z.boolean().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(), spawned: z.boolean(), total: z.number(),
+      status: z.string(), checkedAt: z.string().nullable(),
+      presentCodes: z.array(z.string()), detail: z.string(),
+    }),
+    async handler(ctx, args) {
+      const expected = await expectedKeyframes(ctx, args.projectId);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.keyframeChecks)
+        .where(eq(schema.keyframeChecks.projectId, args.projectId));
+      const valid = new Set(expected.shots.map((s) => s.code));
+      const presentCodes = parsePresentCodes(row?.presentJson).filter((c) => valid.has(c));
+      const checkedAt = row?.checkedAt ? row.checkedAt.toISOString() : null;
+      const total = expected.shots.length;
+      if (total === 0) {
+        return { ok: true, spawned: false, total: 0, status: row?.status ?? "idle", checkedAt, presentCodes: [], detail: "还没有分镜" };
+      }
+      const presentSet = new Set(presentCodes);
+      const missing = expected.shots.filter((s) => !presentSet.has(s.code));
+      // 全部已保存：直接回上次结果，不启动助手任务——这是最常见也
+      // 最该秒回的情况。文件被删由手动「重新检测」全量核对感知。
+      if (!args.force && row?.checkedAt && missing.length === 0) {
+        return { ok: true, spawned: false, total, status: "done", checkedAt, presentCodes, detail: `分镜图已保存 ${total}/${total} 镜` };
+      }
+      // 已有一轮在飞就不叠加（来回切步不刷任务；手动重新检测也等
+      // 这一轮，20 秒还没回写才允许强制新开一轮，防两轮交叉回写）。
+      if (row?.status === "checking" && Date.now() - row.updatedAt.getTime() < (args.force ? 20_000 : 90_000)) {
+        return { ok: true, spawned: false, total, status: "checking", checkedAt, presentCodes, detail: "正在检测" };
+      }
+      // 自动检测只查未保存的镜（从未检测过则全查）；force 全量。
+      const full = Boolean(args.force) || !row?.checkedAt;
+      const toCheck = full ? expected.shots : missing;
+      const base = full ? [] : presentCodes;
+      const token = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+      const detail = full
+        ? `正在全量检测 ${total} 镜…`
+        : `后台检测未保存的 ${toCheck.length} 镜…`;
+      const values = {
+        projectId: args.projectId, status: "checking",
+        presentJson: JSON.stringify(presentCodes),
+        baseJson: JSON.stringify({ token, base }),
+        detail, checkedAt: row?.checkedAt ?? null, updatedAt: new Date(),
+      };
+      await db.insert(schema.keyframeChecks).values(values)
+        .onConflictDoUpdate({ target: schema.keyframeChecks.projectId, set: values });
+      // 极简任务：一条命令批量 stat，拿到输出立刻回写。检测本身
+      // 毫秒级，慢只慢在助手任务启动，所以提示词不给任何多余步骤：
+      // 禁止读图、看内容、逐个推理、列目录、改任何文件。
+      const stems = toCheck.map((s) => s.stem).join(" ");
+      const cmd = `for p in ${stems}; do for e in png jpg jpeg webp; do f="$HOME/workspace/your_files/pet-factory/p${args.projectId}/keyframes/$p.$e"; [ -s "$f" ] && { echo "\${p%%-*}"; break; }; done; done; true`;
+      const message = `只查文件是否存在，不要读图、不要看内容、不要逐个分析、不要改任何文件。立即用 exec 跑这一条命令（原样复制）：\n${cmd}\n输出每行一个镜号（如 K03），就是实际存在且大小>0的镜；没有输出就是一个都没有。拿到输出后立刻调用 confirmKeyframeCheck 回写 {projectId:${args.projectId}, presentCodes:[输出的镜号], detail:"", token:"${token}"}，然后结束。不要做其他任何事。`;
+      const result = await ctx.agent.spawnTask(message, {
+        expectsAction: "confirmKeyframeCheck",
+        dedupeKey: `pet-factory-kfcheck-p${args.projectId}-${token}`,
+      });
+      if (!result.ok) {
+        await db.update(schema.keyframeChecks)
+          .set({ status: "failed", detail: `检测任务启动失败：${result.error}`, updatedAt: new Date() })
+          .where(eq(schema.keyframeChecks.projectId, args.projectId));
+        return { ok: true, spawned: false, total, status: "failed", checkedAt, presentCodes, detail: result.error };
+      }
+      return { ok: true, spawned: true, total, status: "checking", checkedAt, presentCodes, detail };
+    },
+  }),
+
+  confirmKeyframeCheck: defineAction({
+    description: "助手跑完一条 stat 命令后回写检测结果：presentCodes 是本轮查到的、实际存在且大小>0的镜号（如 K01、K02），token 原样带回本轮标识。自动检测（只查未保存的镜）时空间把结果与已确认存在的镜取并集；全量检测时整体替换，文件被删自动变回未保存。旧轮次的迟到回写会被忽略。",
+    request: z.object({
+      projectId: z.number().int().positive(),
+      presentCodes: z.array(z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/)).max(200),
+      detail: z.string().max(500),
+      token: z.string().max(40).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), presentCodes: z.array(z.string()) }),
+    async handler(ctx, args) {
+      const expected = await expectedKeyframes(ctx, args.projectId);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.keyframeChecks)
+        .where(eq(schema.keyframeChecks.projectId, args.projectId));
+      const { token, base } = parseCheckBase(row?.baseJson);
+      // 旧一轮任务迟到回写（token 对不上本轮）：忽略，保留现状，
+      // 防它把新一轮已确认的镜覆盖掉。
+      if (token && args.token !== token) {
+        return { ok: true, presentCodes: parsePresentCodes(row?.presentJson) };
+      }
+      const valid = new Set(expected.shots.map((s) => s.code));
+      const found = new Set([...base, ...args.presentCodes].filter((c) => valid.has(c)));
+      const presentCodes = expected.shots.map((s) => s.code).filter((c) => found.has(c));
+      const now = new Date();
+      const values = {
+        projectId: args.projectId, status: "done",
+        presentJson: JSON.stringify(presentCodes),
+        baseJson: "[]",
+        detail: args.detail || `检测到 ${presentCodes.length}/${expected.shots.length} 镜已保存`,
+        checkedAt: now, updatedAt: now,
+      };
+      await db.insert(schema.keyframeChecks).values(values)
+        .onConflictDoUpdate({ target: schema.keyframeChecks.projectId, set: values });
+      // 不 invalidateQueries（理由同 confirmProjectDeleted）：检测结果
+      // 由界面轮询 getKeyframeCheck 局部更新计数与折叠。以前这里失效
+      // 全部查询，整份 state 重拉像刷新重进，重进又发新检测，反复循环
+      // 到用户连提示词都复制不了。
+      return { ok: true, presentCodes };
+    },
+  }),
+
+  getKeyframeCheck: defineAction({
+    description: "查询某项目分镜图自动检测状态（idle/checking/done/failed）、检测到已保存的镜号集合 presentCodes 与上次检测时间；界面轮询它更新计数并折叠已保存的镜卡。",
+    request: z.object({ projectId: z.number().int().positive() }),
+    response: z.object({
+      status: z.string(),
+      presentCodes: z.array(z.string()),
+      detail: z.string(),
+      checkedAt: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.keyframeChecks)
+        .where(eq(schema.keyframeChecks.projectId, args.projectId));
+      return {
+        status: row?.status ?? "idle",
+        presentCodes: parsePresentCodes(row?.presentJson),
+        detail: row?.detail ?? "",
+        checkedAt: row?.checkedAt ? row.checkedAt.toISOString() : null,
+      };
+    },
+  }),
+
+} satisfies ActionsModule;

@@ -1,0 +1,69 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797685510819,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797685510819,
+      "tag": "0002_node_storyboard_workbench",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797686136967,
+      "tag": "0003_add_factory_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797687119248,
+      "tag": "0004_add_templates_and_video_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797687357921,
+      "tag": "0005_add_character_id_library",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797697746088,
+      "tag": "0006_add_material_exports_and_save_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797751016029,
+      "tag": "0007_add_per_asset_saved_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797753383304,
+      "tag": "0008_add_keyframe_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797760807324,
+      "tag": "0009_add_keyframe_check_base",
+      "breakpoints": true
+    }
+  ]
+}
