@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.1.0";
 
 /* 抖音萌宠视频流水线（通用版）
    选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
@@ -42,6 +42,11 @@ interface Shot {
   /** 神态：大多数镜「无表情，自然状态」即可；只在转折/笑点/高潮处写具体表情（情绪+强度默认1-3+面部动作+身体语言），克制真实不夸张。 */
   expression: string;
   action: string;
+  /** 定格瞬间：这一镜最有代表性的静图瞬间（一句话：主体姿势+位置+
+   *  正在做的那一下，只落在一个场景）。分镜图提示词只画这一瞬间，
+   *  不带动作链/字幕/声音/想象稿全文，避免干扰生图。旧项目为空，
+   *  点「AI一键补神态+定格瞬间」补，或手填。 */
+  freezeMoment: string;
   scene: string;
   continuity: string;
   subtitle: string;
@@ -176,8 +181,8 @@ const STEP_GUIDE = [
   "AI 自动写一段完整故事，讲清这个故事就行，看一遍可改；下一步先想象成片，镜头字幕细节分镜步再拆。",
   "先想象成片再制作：AI 想象做好后的视频从头到尾的样子——画面流、节奏停顿、情绪曲线、镜头怎么走、声音字幕落点，写成想象稿可看可改；后面的资产锁定和分镜拆解都按它来。",
   "依据剧本+成片想象稿分析角色/场景/道具建卡。每张资产卡可 AI 生成、自己上传、从宇宙库选复用；生成图不满意可在卡上写增强提示词，AI 融合后再生成。",
-  "按想象稿拆分镜：分镜以 5 秒、10 秒左右的长镜为主，可更长甚至一镜到底（一次最多生成 30 秒），不拆 3 秒碎镜；表情克制，大多数镜无表情自然状态，只在转折/笑点处写表情。资产已在上一步锁定，分镜场景沿用资产名。",
-  "复制每镜提示词到旁聊图生图（只引用素材文件、不复述参考图描述），助手选定后直接存到助手电脑目录，不用上传回来，进这步自动检测目录、有图自动折叠。",
+  "按想象稿拆分镜：分镜以 5 秒、10 秒左右的长镜为主，可更长甚至一镜到底（一次最多生成 30 秒），不拆 3 秒碎镜；每镜定一个定格瞬间（分镜图只画那一瞬间）；表情克制，大多数镜无表情自然状态，只在转折/笑点处写表情。资产已在上一步锁定，分镜场景沿用资产名。",
+  "复制每镜精简提示词到旁聊图生图（操作说明+生图提示词两段，只画定格瞬间、只列本镜用到的资产），助手选定后直接存到助手电脑目录，不用上传回来，进这步自动检测目录、有图自动折叠。",
   "一键复制任务包到旁聊，助手把整组生成一条视频（单组最长 30 秒，能一口气生成就不切碎）：按 0–10秒、10–20秒这样的长镜时间段写，带成片想象稿、具体运镜和克制的表情表演（无表情段保持自然平静），成片传回来归档。",
   "抖音发布文案 AI 写好，复制就能发；封面复制提示词到旁聊按锁定资产生成、回传选定；整包导出含资产、封面和每组视频。",
 ];
@@ -208,8 +213,46 @@ const assetBasisSig = (proj: { script: string; vision: string }): string =>
 /** 无表情镜判断：神态写了「无表情」就是自然状态，不硬加表情。 */
 const isCalmShot = (shot: Shot): boolean => /无表情/.test(shot.expression);
 
+/** 定格瞬间（分镜图只画这一瞬间）：优先用 freezeMoment 字段；旧项目
+ *  没填时从动作串取第一段兜底，绝不把整条箭头动作链塞给生图。 */
+const freezeMomentOf = (shot: Shot): string => {
+  const f = shot.freezeMoment.trim();
+  if (f) return f;
+  const first = shot.action.split(/→|->|；|;/)[0]?.trim() ?? "";
+  return first;
+};
+/** 神态矛盾：写了无表情又写了具体情绪/面部动作，或定格瞬间里有
+ *  明显表情而神态写无表情——分镜图以定格瞬间那一刻的状态为准，
+ *  界面在分镜步提示修正神态字段。 */
+const expressionConflict = (shot: Shot): boolean => {
+  if (!isCalmShot(shot)) return false;
+  if (/情绪[:：]|强度\s*[1-5]|面部[:：]/.test(shot.expression)) return true;
+  return /惊讶|警惕|害怕|生气|委屈|得意|撒娇|抗拒|瞪大眼|咧嘴|炸毛/.test(shot.freezeMoment);
+};
+/** 定格那一刻的单一神态状态：从神态字段提取，不写变化过程。
+ *  矛盾时以定格瞬间为准；无表情就一句自然平静。 */
+const freezeExpressionState = (shot: Shot): string => {
+  if (expressionConflict(shot)) {
+    return "以定格瞬间那一刻的表情为准（神态字段与无表情标记矛盾，已按定格瞬间取状态），克制真实、宠物尺度，不夸张拟人化";
+  }
+  const expr = shot.expression.trim();
+  if (!expr || isCalmShot(shot)) return "无表情，自然平静，眼神放松/专注，呼吸平稳，不刻意做表情";
+  const parts = expr.split(/[；;]/).map((x) => x.trim()).filter(Boolean)
+    .filter((x) => !x.startsWith("变化"))
+    .map((x) => x.replace(/（强度\s*[1-5]\/5）|\(强度\s*[1-5]\/5\)/g, ""));
+  return `${parts.join("；")}（只画定格这一刻的状态，克制真实、宠物尺度）`;
+};
+/** 资产名是否在本镜文本里被提到（过滤未用到资产用）：去掉括号
+ *  说明后整名或分段名出现在文本里算用到。 */
+const assetMentionedIn = (name: string, text: string): boolean => {
+  const core = name.replace(/[（(].*?[）)]/g, "").trim();
+  if (!core || !text) return false;
+  if (text.includes(core)) return true;
+  return core.split(/[·・、,，/／\s]+/).filter((x) => x.length >= 2).some((x) => text.includes(x));
+};
+
 function mkShot(p: Partial<Shot>): Shot {
-  return { id: uid(), duration: 5, shotSize: "", camera: "", expression: "", action: "", scene: "", continuity: "", subtitle: "", sound: "", keyframeImageId: null, keyframeDone: false, candidates: [], ...p };
+  return { id: uid(), duration: 5, shotSize: "", camera: "", expression: "", action: "", freezeMoment: "", scene: "", continuity: "", subtitle: "", sound: "", keyframeImageId: null, keyframeDone: false, candidates: [], ...p };
 }
 function mkAsset(p: Partial<Asset>): Asset {
   return { id: uid(), kind: "角色", name: "", imageId: null, candidates: [], reusedFrom: null, reuseDismissed: [], enhancePrompt: "", enhanceLog: [], ...p };
@@ -320,7 +363,7 @@ function normalizeProject(raw: unknown): Project {
       id: String(s.id ?? uid()),
       code: typeof s.code === "string" && s.code ? s.code : `K${String(i + 1).padStart(2, "0")}`,
       duration: typeof s.duration === "number" ? s.duration : 5,
-      shotSize: String(s.shotSize ?? ""), camera: String(s.camera ?? ""), expression: String(s.expression ?? ""), action: String(s.action ?? ""), scene: String(s.scene ?? ""),
+      shotSize: String(s.shotSize ?? ""), camera: String(s.camera ?? ""), expression: String(s.expression ?? ""), action: String(s.action ?? ""), freezeMoment: String(s.freezeMoment ?? ""), scene: String(s.scene ?? ""),
       continuity: String(s.continuity ?? ""), subtitle: String(s.subtitle ?? ""),
       sound: String(s.sound ?? s.meow ?? ""),
       keyframeImageId: typeof s.keyframeImageId === "number" ? s.keyframeImageId : null,
@@ -721,26 +764,26 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 3. 剧本：就是一段话，讲清楚这个故事就行，不要详细。进入这一步剧本为空时 AI 自动生成一段完整故事（约150-300字一段话：起因、经过、转折/笑点、结尾讲清楚，萌宠性格和情绪在故事里自然带出；选题卡只选方向、一句话梗概不写入剧本字段）；不要场次、时间段、镜头、字幕、叫声等详细字段，那些是后面分镜步的事。界面就是这段故事文本，可编辑；剧本框高度随内容自适应、全文直接可见，不要固定高度让用户在框内滚动查看（重新生成的新故事预览同样全文展开）。已有剧本不自动覆盖，「重新生成」先预览确认才应用。剧本步不要再放「按剧本拆分镜」之类按钮（和底部「下一步」重复、多余）：点下一步进入成片想象（第4步先想象成片），资产锁定在第5步、分镜拆解在第6步。
 4. 成片想象（单独一步，紧跟剧本之后、资产锁定之前）：先想象后制作——进入这一步想象稿为空时 AI 自动想象做好后的成片从头到尾的样子，写成成片想象稿（画面流、节奏呼吸与停顿、情绪曲线、镜头怎么走、哪里无表情自然平静哪里是表情点/笑点/爆发、声音字幕落点、结尾停在哪一帧，约300-500字按大时间段复述，总时长由内容定、30秒内一口气生成完）；想象稿可编辑，「重新想象」先预览确认才应用、不覆盖已改内容。资产提取与分镜拆解都依据剧本+这份想象稿，改想象稿后资产按新稿再分析、已拆分镜与已复制的下游提示词/任务包标过期。想象稿只放在这一步，资产步和分镜步不再放想象稿区块。
 5. 资产锁定（定素材，绝不融合；紧跟成片想象之后、分镜拆解之前）：依据剧本+成片想象稿自动分析全部角色/场景/道具建卡（只补缺的、剧本/想象稿变了自动再分析，不依赖分镜；提取资产时只把之前项目已锁定场景/道具的名字带进上下文做命名对齐，同一场景/道具沿用同名不要换叫法，角色名不从宇宙库带、只照本项目已选萌宠/剧本称呼）；资产名要把剧情里的真实形态写清楚，如萌宠要坐的校车叫「黄色校车（真车）」不要只叫「汽车」，明确是玩具/模型才叫玩具模型）。资产卡留编号、类型、名称、图、保存路径/已存状态、生成/上传/从宇宙库选三按钮和「增强提示词」输入（见下），不设「锁定特征」描述框，也不显示说明段落（生成规则只写进服务端生图提示词，不在界面展示）。增强提示词（重要）：用户对 AI 生成图不满意时在卡上输入文本附加信息（想要的样子/改哪里，如场景换黄昏暖光、道具换红色木头），点「按增强词生成2张」，AI 先把用户文本增强融合成英文生图片段（展开成具体颜色/材质/光线/构图细节、与剧本想象稿一致）再拼进生图提示词生成2张候选；增强词优先执行、候选要明显按增强词变化，但绝不破坏干净分离（场景增强后仍无猫/无任何动物人物、角色仍同一只三视图合图且已有参考图不改身份、道具仍单个干净背景）；每次增强生成记录用了什么增强词（原文+融合片段+时间+候选图）保留在卡上可看；三按钮与候选折叠规则不变，增强生成自动展开候选区。生图必须带故事上下文（重要）：每次生成（单项、一键全部、重新生成、增强生成都一样）把剧本全文和成片想象稿一起拼进生图提示词，并写明上下文只用来判断这项资产的真实形态、尺度、材质和用法，不是用来画剧情场面的，干净分离规则不变。形态尺度必须合剧情：剧情里萌宠要坐/等/上的校车是真车、绝不能生成汽车小模型/玩具/微缩模型，除非剧本明确写了玩具/模型才生成玩具模型；食物、建筑、家具、工具同理，真东西按真实尺度。提供「一键生成全部」：同时生成4项（每项2张、共8张；实测5项/10张并行可全成，取最大值的80%），其余按顺序排队、空位出来自动进入下一轮，可停止；已锁定/已有候选的跳过。每项也可单独上传或 AI 生成2张选1、可重新生成，不做自动对比质检；资产一旦锁定，候选区（候选大图+选定按钮）默认折叠成一行「已锁定 · 候选N张」+展开按钮，重新打开页面已锁定的卡也默认折叠，锁定图本身和生成/上传/从宇宙库选三按钮保留可见；点展开才显示候选大图可换选、点收起折回，点重新生成/上传/从宇宙库选自动展开对应区，选定/上传/复用锁定后自动折回，未锁定的卡候选区正常展开；角色项 AI 生成的是三视图合图（同一只萌宠正/侧/背在一张图里）。资产图必须干净分离并写死提示词与负向词：角色图只有角色（干净背景）、场景图只有空场景（严禁出现猫/任何动物/人物）、道具图只有道具（干净背景、无角色无场景杂物）。融合只发生在分镜图步。优先复用旧资产（重要，萌宠宇宙）：建卡后、生成新图之前，先扫描其他所有项目已锁定的资产（角色/场景/道具，只算锁定图，未锁定候选不算），按类型+名称+故事上下文与本项目需要的资产匹配（同名/名称互含/近义叫法本地匹配立刻提示，再用 AI 语义匹配补充同一事物不同叫法，保守判断、类型不同绝不匹配）。有可复用候选时在资产卡上明确提示「发现可复用资产」，显示缩略图、来源项目名与 p 编号、原资产编号与名字、原目录完整路径 ~/workspace/your_files/pet-factory/p<源项目ID>/assets/...，强匹配标「推荐复用」；每项由用户选「复用这个 / 不用，生成新的 / 自己上传 / 从宇宙库选」，绝不自动套用，必须用户确认；点一键生成全部或单项生成时若还有可复用项，先提醒用户选择。确认复用后把图片真复制一份进本项目资产卡并锁定（空间里新建图片记录、原图字节复制不重压缩），分配本项目编号，记录来源（源项目、原编号、原名字、原路径 reusedFrom/copyFrom）进 manifest 与素材清单；保存到助手电脑时按源路径→本项目目标路径 ~/workspace/your_files/pet-factory/p<本项目ID>/assets/对应类型/ 复制成独立副本（源文件在就直接复制并核对大小，源文件不在就用空间里已复制的图片数据写入），是复制不是引用/软链接，源项目以后删除不影响本项目；用户换成自己生成/上传的图时清掉来源记录。手动选图入口放在每张资产卡的按钮行（重要，位置不要放错）：「AI生成2张」「自己上传」旁边并列第三个按钮「从宇宙库选（同类型件数）」，三种来源并列，资产步顶部不要放宇宙库大按钮。点开是资产库面板：其他所有项目已锁定的资产（本项目自己的不在库里），默认只显示与本卡同类型的资产，可切换全部/按角色/场景/道具筛选+搜索，网格缩略图标名字、来源项目、原编号；选一件并确认后图片真复制填入本卡锁定、记录来源、算待存，本卡已有锁定图时先确认替换，选了不同类型的图则本卡类型随图改；已在本项目锁定的同源资产标「已在本项目」不可重复选；空库时在面板里明说还没有可复用资产（其他项目还没锁定资产、本项目锁定的下一集才进库）。自动匹配也是从这个库里匹配并在卡上提示推荐复用，与手动选并存，AI 没匹配上的用户靠卡上「从宇宙库选」手动选图复用。每项资产分配稳定编号（A01、A02…），界面显示编号与将保存的完整路径；保存与导出放在这一步页面最后：资产一锁定就后台自动存入助手电脑目录（进入资产步起有待存停3秒自动交、原图直存快速通道，见下方素材落盘约定），不用等全部锁定，页面最后的按钮只补剩余待存，也可导出资产包 zip（按目录结构+manifest.json+素材清单.txt）。保存按钮括号里是待存张数、不是锁定总数：逐张记录已确认存入助手电脑的锁定资产（以助手回写的 savedPaths 为准，保存时快照每张的编号/路径/imageId/blobKey），待存=当前锁定资产中未确认保存、或保存后又换图/重新锁定/新复用复制进来的张数；待存大于0按钮可点、文案「立即保存待存资产（待存N张）」、只交待存的那几张已存的不重复交，部分成功也逐张记账待存数字实时递减；待存为0且有锁定资产按钮变灰禁用、文案「已全部存入助手电脑」；资产卡上标小状态「已存入助手电脑/待存/后台保存中」，保存区逐张进度+总进度条；旧数据只有整批 done 记录时按当时锁定图快照迁移为已存，之后换图才变待存。
-6. 分镜拆解（资产锁定之后）：不要一上来就拆镜头。成片想象稿已在第4步成片想象生成，这一步不放想象稿编辑区（要改回第4步改，改完分镜标过期需重拆）；分镜从想象稿拆，场景名沿用第5步已锁定资产的名字（每镜对应想象稿一段、时长切镜点表情点运镜都照想象稿），分镜图提示词和视频任务包都带想象稿、以想象稿+分镜为据，改想象稿或分镜下游标过期。分镜时长按剧本内容定（重要）：Muse 一口气最多生成30秒，分镜优先5秒、10秒左右一个，可更长（12/15/20秒）甚至一镜到底（单镜最长30秒），禁止默认拆成一堆2-3秒碎镜、每镜至少5秒；一个分镜可含一串连续动作与表情变化（action 按先后写清），切镜只在换场景/换景别看细节/时间跳跃/笑点切近景时；总时长由内容定，30秒视频通常3-5镜甚至1镜，视频分组单组最长30秒、能一口气生成就不切碎。表情克制真实（重要）：不是每镜都要表情，宠物大多数时候无表情自然平静；神态字段每镜必填但大多数镜写「无表情，自然状态：眼神放松/专注、呼吸平稳、偶尔自然眨眼，不刻意做表情」，只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3、4-5全片至多一两处+2-3项具体面部动作眼睑瞳孔眼神嘴巴胡须歪头耳位+1-2项身体语言+变化触发点），禁止只写满脸抗拒/一脸警惕抽象词，也禁止夸张拟人化（不要瞪眼张大嘴、咧嘴大笑），按宠物真实尺度。情绪词库映射写进生成提示词（警惕=瞳孔放大视线锁定身体微压胡须前探；开心=微微眯眼歪头尾巴竖起轻晃；委屈=眼睑下垂低头；得意=下巴抬高半眯眼；好奇=瞳孔放大头左右歪；害怕=瞳孔放大身体后缩尾巴夹紧；撒娇=眯眼慢眨眼歪头蹭；生气=眯眼盯住胡须后贴尾巴甩动；抗拒=斜瞥嘴闭紧头扭开；惊讶=睁大眼身体僵住一瞬），按物种适配、帽子盖耳用眼嘴胡须补。景别：无表情/低强度长镜以看清动作空间为主中景中近景即可，只有强度4-5转折镜才近景面部特写脸占画面一半以上。旧项目提供「AI一键补神态」（先判断每镜需不需要表情、大多数改无表情，不改剧情），神态可手动改。运镜单独成字段认真设计（方法论参考开源运镜项目 cinematic-skills/OpenMontage camera-movements/fxi-camera-moves，只借方法自写适配）：先看这镜讲什么、主体怎么动、观众情绪，再从静止锁定、缓推、后拉、摇移、横移、四种跟拍、升降、小弧线、移焦里选；一句话写满方向速度+机位+景别起止+焦点+与动作对位+结尾落点；长镜运镜设计成撑满整镜的完整运动弧线、一镜到底写清整段镜头路径，不要前2秒动完后面僵住；相邻镜不重复。衔接写清顺运镜走完还是在自然点切镜，前后姿势位置道具光线接得上；逐镜可编辑增删调序。
-7. 分镜图（旁聊图生图交接，不上传回填）：空间内生图带不了参考图像素，所以每镜一张任务卡——本镜画面说明、需参考的素材清单（编号+中文名+助手电脑完整路径）、一键复制「分镜图生成提示词」。提示词自包含：说明图生图严格参考下列素材文件（逐条完整路径，参考图就是唯一标准、不再复述锁定描述）、融合要求、本镜动作、神态字段全文、成片想象稿、景别、9:16、画面禁文字水印、负向词、生成2张候选、选定后助手直接保存到 keyframes/Kxx-shotxx.png 并告知用户。提示词必须区分：身份锁定不可变（毛色花纹体型眼色配饰场景道具严格照参考图）；表情按神态字段——无表情镜就画自然平静脸、不要硬加表情不要夸张拟人化（负向词加 exaggerated expression/human-like facial expression/wide grin），表情点镜按具体动作画到位但克制真实、不要照搬三视图默认脸抹掉表情也不要夸张（负向词加 stiff frozen expression/exaggerated human-like expression）。选图标准写进提示词和界面：无表情镜2张选1先看自然真实没有硬加表情，表情点镜先看表情到位且克制，再看一致性构图。分镜图文件本来就在助手电脑目录里（资产步已保存或用户已给资产包 zip），所以不要让用户把分镜图照片上传回工作台锁定，也不要在空间里生成分镜图候选；不要让用户手动标记保存：每次进入分镜图步（及视频/发布步）自动快速检测——只查文件是否存在、绝不读图看内容。界面先秒显上次检测结果（计数/折叠/复制都不等检测），后台只查未保存的镜（已确认存在的默认仍在、不重查），全部已保存时服务端直接回上次结果、根本不启动任务。需要查时服务端 requestKeyframeCheck 用 ctx.agent.spawnTask 启动极简助手任务：提示词只给一条现成 shell 命令批量 stat 待查的 ~/workspace/your_files/pet-factory/p<项目ID>/keyframes/Kxx-shotxx.png（同名主干 .jpg/.jpeg/.webp 也算、大小>0），禁止读图/逐个推理/列目录，拿到输出立刻 confirmKeyframeCheck 回写镜号（带本轮 token，旧轮迟到回写忽略，自动检测结果与已确认存在的取并集），界面 1.2 秒轮询 getKeyframeCheck、完成即停。检测本身毫秒级，瓶颈只在助手任务启动，所以尽量少启动、启动只干这一件事；特权通道查的是沙箱同名路径（假阳性）不能用来查真实目录。检测完成更新计数（如13/13）；有图的镜卡自动折叠成一行「K01 镜1 · 已保存」+展开按钮（点展开看详情/重新复制提示词重做，收起折回），没图的展开显示素材路径与复制提示词按钮，并自动滚到第一张未保存的镜，用户不用滑过已完成的。旧手动标记只作从未检测过时的临时显示。另留一个「重新检测」按钮：手动点才全量核对全部镜（文件被删这时才感知、变回未保存展开），生成完不离步也点它刷新。轮询防刷新循环（重要）：检测每进入只发一次、已有一轮在飞不叠加、完成后立刻停轮询；保存/检测/删除的助手回写确认绝不能 invalidate 全部查询（整份state重拉在手机上像刷新重进，重进又发检测会反复循环到复制不了提示词），状态只靠界面轮询 getSaveStatus/getKeyframeCheck 局部更新计数与折叠；状态没变不重渲染，检测完成不抢滚动位置（用户已滚下去复制时不自动滚动），整份state重拉/失败不卸载当前界面，保存完成后停留在原地不跳步。视频步与发布前检查的分镜图齐全判断同样用检测结果，任务包始终按确定路径引用分镜图文件。
+6. 分镜拆解（资产锁定之后）：不要一上来就拆镜头。成片想象稿已在第4步成片想象生成，这一步不放想象稿编辑区（要改回第4步改，改完分镜标过期需重拆）；分镜从想象稿拆，场景名沿用第5步已锁定资产的名字（每镜对应想象稿一段、时长切镜点表情点运镜都照想象稿），以想象稿+分镜为据，改想象稿或分镜下游标过期。每镜除动作串外必须定一个「定格瞬间」字段（freezeMoment）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下，只落在一个场景（一镜跨两场景选最有代表性的那个定格），不写动作链；分镜步逐镜可编辑，旧项目「AI一键补神态+定格瞬间」合并补齐。神态与定格瞬间必须一致：神态写无表情而定格里有明显表情（或反过来）算矛盾，分镜图以定格瞬间状态为准、分镜步提示修正神态字段。分镜时长按剧本内容定（重要）：Muse 一口气最多生成30秒，分镜优先5秒、10秒左右一个，可更长（12/15/20秒）甚至一镜到底（单镜最长30秒），禁止默认拆成一堆2-3秒碎镜、每镜至少5秒；一个分镜可含一串连续动作与表情变化（action 按先后写清），切镜只在换场景/换景别看细节/时间跳跃/笑点切近景时；总时长由内容定，30秒视频通常3-5镜甚至1镜，视频分组单组最长30秒、能一口气生成就不切碎。表情克制真实（重要）：不是每镜都要表情，宠物大多数时候无表情自然平静；神态字段每镜必填但大多数镜写「无表情，自然状态：眼神放松/专注、呼吸平稳、偶尔自然眨眼，不刻意做表情」，只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3、4-5全片至多一两处+2-3项具体面部动作眼睑瞳孔眼神嘴巴胡须歪头耳位+1-2项身体语言+变化触发点），禁止只写满脸抗拒/一脸警惕抽象词，也禁止夸张拟人化（不要瞪眼张大嘴、咧嘴大笑），按宠物真实尺度。情绪词库映射写进生成提示词（警惕=瞳孔放大视线锁定身体微压胡须前探；开心=微微眯眼歪头尾巴竖起轻晃；委屈=眼睑下垂低头；得意=下巴抬高半眯眼；好奇=瞳孔放大头左右歪；害怕=瞳孔放大身体后缩尾巴夹紧；撒娇=眯眼慢眨眼歪头蹭；生气=眯眼盯住胡须后贴尾巴甩动；抗拒=斜瞥嘴闭紧头扭开；惊讶=睁大眼身体僵住一瞬），按物种适配、帽子盖耳用眼嘴胡须补。景别：无表情/低强度长镜以看清动作空间为主中景中近景即可，只有强度4-5转折镜才近景面部特写脸占画面一半以上。旧项目提供「AI一键补神态+定格瞬间」（先判断每镜需不需要表情、大多数改无表情，并逐镜定定格瞬间，矛盾以定格状态为准修正，不改剧情），神态与定格瞬间都可手动改。运镜单独成字段认真设计（方法论参考开源运镜项目 cinematic-skills/OpenMontage camera-movements/fxi-camera-moves，只借方法自写适配）：先看这镜讲什么、主体怎么动、观众情绪，再从静止锁定、缓推、后拉、摇移、横移、四种跟拍、升降、小弧线、移焦里选；一句话写满方向速度+机位+景别起止+焦点+与动作对位+结尾落点；长镜运镜设计成撑满整镜的完整运动弧线、一镜到底写清整段镜头路径，不要前2秒动完后面僵住；相邻镜不重复。衔接写清顺运镜走完还是在自然点切镜，前后姿势位置道具光线接得上；逐镜可编辑增删调序。
+7. 分镜图（旁聊图生图交接，不上传回填）：空间内生图带不了参考图像素，所以每镜一张任务卡——本镜画面说明、需参考的素材清单（编号+中文名+助手电脑完整路径）、一键复制「分镜图生成提示词」。提示词精简版（重要，旧版塞想象稿全文+全部资产+动作链干扰生图，已废弃）：拆两段。【给助手的操作说明】极短：读哪些参考图文件（逐条完整路径）、图生图生成2张选1（一句选图标准）、选定保存到 keyframes/Kxx-shotxx.png 并告知、读不到任一文件停下不要凭空生成、只读列出的文件没列的资产不要读不要画。【生图提示词】干净版只含：定格瞬间一句话（只画这一个瞬间一个场景）、本镜实际用到的资产（按定格瞬间/动作/场景文本过滤角色/场景/道具，未用到的资产不列不读，角色三视图取对应角度）、构图景别机位、单一神态状态（从神态字段提取定格那一刻的状态、不写变化过程；无表情一句自然平静，矛盾以定格状态为准）、身份照参考图一句（毛色体型眼色配饰场景道具严格照图）、9:16无文字水印、简短负向词（无表情加 exaggerated expression，表情点加 stiff frozen/exaggerated human-like）。删除：整篇成片想象稿（最多摘本镜场景相关一句氛围并去掉字幕原文）、字幕/声音/时长/前后镜衔接、动作箭头链、重复身份/表情长段、选图标准长段。分镜图文件本来就在助手电脑目录里（资产步已保存或用户已给资产包 zip），所以不要让用户把分镜图照片上传回工作台锁定，也不要在空间里生成分镜图候选；不要让用户手动标记保存：每次进入分镜图步（及视频/发布步）自动快速检测——只查文件是否存在、绝不读图看内容。界面先秒显上次检测结果（计数/折叠/复制都不等检测），后台只查未保存的镜（已确认存在的默认仍在、不重查），全部已保存时服务端直接回上次结果、根本不启动任务。需要查时服务端 requestKeyframeCheck 用 ctx.agent.spawnTask 启动极简助手任务：提示词只给一条现成 shell 命令批量 stat 待查的 ~/workspace/your_files/pet-factory/p<项目ID>/keyframes/Kxx-shotxx.png（同名主干 .jpg/.jpeg/.webp 也算、大小>0），禁止读图/逐个推理/列目录，拿到输出立刻 confirmKeyframeCheck 回写镜号（带本轮 token，旧轮迟到回写忽略，自动检测结果与已确认存在的取并集），界面 1.2 秒轮询 getKeyframeCheck、完成即停。检测本身毫秒级，瓶颈只在助手任务启动，所以尽量少启动、启动只干这一件事；特权通道查的是沙箱同名路径（假阳性）不能用来查真实目录。检测完成更新计数（如13/13）；有图的镜卡自动折叠成一行「K01 镜1 · 已保存」+展开按钮（点展开看详情/重新复制提示词重做，收起折回），没图的展开显示素材路径与复制提示词按钮，并自动滚到第一张未保存的镜，用户不用滑过已完成的。旧手动标记只作从未检测过时的临时显示。另留一个「重新检测」按钮：手动点才全量核对全部镜（文件被删这时才感知、变回未保存展开），生成完不离步也点它刷新。轮询防刷新循环（重要）：检测每进入只发一次、已有一轮在飞不叠加、完成后立刻停轮询；保存/检测/删除的助手回写确认绝不能 invalidate 全部查询（整份state重拉在手机上像刷新重进，重进又发检测会反复循环到复制不了提示词），状态只靠界面轮询 getSaveStatus/getKeyframeCheck 局部更新计数与折叠；状态没变不重渲染，检测完成不抢滚动位置（用户已滚下去复制时不自动滚动），整份state重拉/失败不卸载当前界面，保存完成后停留在原地不跳步。视频步与发布前检查的分镜图齐全判断同样用检测结果，任务包始终按确定路径引用分镜图文件。
 8. 生成视频（整组一条视频，单组最长30秒一口气生成）：按组一键复制任务包到旁聊。任务包自包含：项目目录、成片想象稿全文（先通读想象成片再生成）、每镜分镜图文件完整路径、相关资产文件路径（只列路径、不复述锁定描述）、每镜按长镜时间段写（0–10秒、10–20秒…，含连续动作串、神态、景别、单独一行具体运镜、与下一镜怎么衔接，不写「节拍」），并写明每段按运镜行执行、一个主运动撑满整段、不自行叠加环绕甩镜大幅晃动也不前几秒动完后面僵住。视频提示词是重中之重，表情表演和运镜同等认真但克制真实：每组任务包单列「表情表演」段，按时间段逐段写——无表情段写自然呼吸、眼神放松/专注、偶尔自然眨眼游移，不硬加戏；表情点段写情绪弧线（起始→触发点→转变→落点）、眨眼/眼神/瞳孔/嘴巴/歪头/胡须/尾巴/呼吸微动作，幅度按真实宠物、不要夸张拟人化，转变与动作叫声字幕点对齐、转场前后连续不跳变、强度4-5高潮段才近景特写。身份锁定不可变（毛色配饰眼色照参考图）；负面词按段取：无表情段加 exaggerated expression/human-like facial expression，表情点段加 stiff frozen expression/exaggerated human-like expression；给无表情段硬加夸张表情或把表情点演成僵硬平静脸都算失败。任务包还含字幕表（同样按时间段）、负向词、声音规则随方向（唱歌/说话方向写后期配音+对口型台词歌词、不用宠物叫声代替；其他方向无人声只有宠物叫声）、画面禁文字。分镜图只是每个时间段的构图与形象参考，不是必须定格的首帧。整组一次生成一条视频，不要逐镜分开生成再拼接；长镜为主能一镜到底就一镜到底，真需要换景别/角度/场景时才在动作完成/视线移动/声音衔接自然处切镜，前后接得上；不要无理由跳切、不要为了对齐整秒把动作生硬切断，时间段是大致位置、动作完整自然优先。助手按路径读取分镜图生成视频保持一致性（空间内不能直连视频生成就如实标注，不模拟进度），状态回填，成片可上传回填归档。
-9. 发布包导出：抖音格式标题/文案/标签/置顶评论/封面大字，AI 生成可编辑；发布前检查并入此步（分镜图按第7步的目录自动检测结果检查）。封面和分镜图同一套旁聊交接（重要）：不要在空间里生成封面——空间生图带不了锁定资产的像素，生成出来不算参考了资产图，也不许标「与资产图一致/推荐」误导用户。封面区改为一键复制「封面生成提示词」+上传回填（1–2张选1张设为封面，可预览/更换）：提示词自包含，先读取助手电脑素材文件作为参考图，只列编号/名字/完整路径（角色三视图、相关场景、道具，可选一镜最具代表性的分镜图 K 编号路径），一句严格照参考图不得改动、不复述锁定特征长描述；写清封面构图（9:16、主体突出、表情抓眼、留标题排版空间但画面内不生成文字/水印/logo）、生成2张选1、选定后保存到 cover/cover.png 并发用户上传回工作台。已有旧版空间内生成的封面候选保留可看，但标注「旧版空间生成（未带参考像素）」。整包 zip 导出 = 项目目录全部资产：在原有基础上补齐每组回传视频 videos/group01.mp4…、选定封面 cover/cover.png、资产锁定图 assets/、空间里确有的分镜图 keyframes/（分镜图文件在助手电脑目录、空间没有的要在清单里明说缺项不静默省略）、manifest.json、素材清单、剧本/分镜表/字幕表/视频任务包/发布包文本，目录结构与助手电脑 pet-factory/p<项目ID>/ 一致。导出前先显示打包清单（逐项列将打包什么、缺什么，如某组视频未回传、封面未选定），用户确认后才导出；视频大文件分片流式打包（Blob 分片组装、CRC 分片计算让出主线程）不要卡死，单项失败如实报错并说明其余已打包部分。保存图片走系统分享优先。
+9. 发布包导出：抖音格式标题/文案/标签/置顶评论/封面大字，AI 生成可编辑；发布前检查并入此步（分镜图按第7步的目录自动检测结果检查）。封面和分镜图同一套旁聊交接（重要）：不要在空间里生成封面——空间生图带不了锁定资产的像素，生成出来不算参考了资产图，也不许标「与资产图一致/推荐」误导用户。封面区改为一键复制「封面生成提示词」+上传回填（1–2张选1张设为封面，可预览/更换）：提示词同样精简两段（操作说明极短+干净生图提示词）：只列实际用到的资产编号/名字/完整路径（角色全列，场景/道具按封面画面文本过滤，未用到的不列不读，可选一镜分镜图作构图参考），不带想象稿全文、不复述锁定特征；生图段只写封面瞬间、参考资产、构图（9:16、主体突出、留标题空间但画面内无文字/水印/logo）、神态一句、身份照参考图一句、简短负向词；生成2张选1、选定后保存到 cover/cover.png 并发用户上传回工作台。已有旧版空间内生成的封面候选保留可看，但标注「旧版空间生成（未带参考像素）」。整包 zip 导出 = 项目目录全部资产：在原有基础上补齐每组回传视频 videos/group01.mp4…、选定封面 cover/cover.png、资产锁定图 assets/、空间里确有的分镜图 keyframes/（分镜图文件在助手电脑目录、空间没有的要在清单里明说缺项不静默省略）、manifest.json、素材清单、剧本/分镜表/字幕表/视频任务包/发布包文本，目录结构与助手电脑 pet-factory/p<项目ID>/ 一致。导出前先显示打包清单（逐项列将打包什么、缺什么，如某组视频未回传、封面未选定），用户确认后才导出；视频大文件分片流式打包（Blob 分片组装、CRC 分片计算让出主线程）不要卡死，单项失败如实报错并说明其余已打包部分。保存图片走系统分享优先。
 
-- 统一数据源（重要，整条流水线前后不矛盾）：成片想象稿+分镜表是唯一数据源：先想象成片写想象稿，分镜从想象稿拆，分镜图提示词和视频任务包必须从同一份想象稿+分镜结构化数据（动作/神态/景别/运镜/字幕/声音/时长/场景/衔接/资产编号）派生生成并带想象稿全文，逐镜引用字段原文，不许下游各自再编一套（想象稿说A、分镜说B、视频说C）。情绪弧线与分镜神态一致、时间段与分镜时长一致、字幕声音一致、资产编号一致；提示词/任务包文本带签名（想象稿+分镜派生输入哈希），改想象稿或分镜旧版作废。用户改了想象稿或分镜后，已复制出去的分镜图提示词/视频任务包按签名比对标「已过期，需重新复制」，想象稿改了而分镜没重拆要在分镜步和自检里明说；已保存分镜图在画面字段改动后标待确认。视频步生成/复制任务包前做一致性自检：逐镜核对镜数、编号不重复、时长（单镜≤30秒、单组≤30秒、短于5秒的碎镜警告建议合并）、动作/神态/景别/运镜齐全（无表情写明「无表情，自然状态」算齐全）、神态强度4-5必须是近景特写且数量过多警告克制、想象稿是否存在/是否与分镜对齐、字幕声音、资产编号对齐（角色资产已锁定、场景有对应资产），有冲突在界面明说哪镜哪项不一致并拦住复制（不带病生成），不完整但不矛盾的给警告不拦。
+- 统一数据源（重要，整条流水线前后不矛盾）：成片想象稿+分镜表是唯一数据源：先想象成片写想象稿，分镜从想象稿拆，分镜图提示词和视频任务包必须从同一份想象稿+分镜结构化数据（动作/定格瞬间/神态/景别/运镜/字幕/声音/时长/场景/衔接/资产编号）派生生成，不许下游各自再编一套（想象稿说A、分镜说B、视频说C）；视频任务包带想象稿全文逐镜引用原文，分镜图提示词精简、只摘定格瞬间与本镜相关信息（想象稿最多一句氛围），签名仍含想象稿+分镜（含定格瞬间）哈希。情绪弧线与分镜神态一致、时间段与分镜时长一致、字幕声音一致、资产编号一致；提示词/任务包文本带签名（想象稿+分镜派生输入哈希），改想象稿或分镜旧版作废。用户改了想象稿或分镜后，已复制出去的分镜图提示词/视频任务包按签名比对标「已过期，需重新复制」，想象稿改了而分镜没重拆要在分镜步和自检里明说；已保存分镜图在画面字段改动后标待确认。视频步生成/复制任务包前做一致性自检：逐镜核对镜数、编号不重复、时长（单镜≤30秒、单组≤30秒、短于5秒的碎镜警告建议合并）、动作/定格瞬间/神态/景别/运镜齐全（无表情写明「无表情，自然状态」算齐全，定格缺失/神态矛盾给警告提示补齐修正）、神态强度4-5必须是近景特写且数量过多警告克制、想象稿是否存在/是否与分镜对齐、字幕声音、资产编号对齐（角色资产已锁定、场景有对应资产），有冲突在界面明说哪镜哪项不一致并拦住复制（不带病生成），不完整但不矛盾的给警告不拦。
 - 图片库只保留资产锁定的图片：未锁定候选图、生成历史、上传参考图不进图片库；图片库只展示已锁定的角色/场景/道具图，可查看、保存、导出。萌宠宇宙资产库同理只收已锁定资产。
 - 素材落盘约定（写死、全空间一致）：每项目一目录 ~/workspace/your_files/pet-factory/p<项目ID>/，assets/characters/、assets/scenes/、assets/props/ 存资产锁定图，keyframes/ 存助手选定后直接保存的分镜图，cover/cover.png 存选定封面，videos/group01.mp4… 存每组回传成片，manifest.json + 素材清单.txt 记录编号、中文名、类型、文件路径，复用资产另记 reusedFrom（源项目/原编号/原名字/原路径）与 copyFrom 并写清源路径→目标路径复制关系，分镜图逐镜列目标路径与是否已保存（以 keyframes/ 目录自动检测为准，检测结果存 keyframe_checks 表）。文件名编号+英文类型避免路径问题：A01-character-threeview.png（每只萌宠一张三视图合图）、A02-scene-<slug>.png、A03-prop-<slug>.png、K01-shot01.png。落盘通道（重要，已实测）：空间服务端的文件系统是沙箱，写同名路径到不了助手电脑、回读校验是假阳性，绝不能把沙箱写入当保存成功。快速通道（默认）：生成/上传的原图（WebP/JPEG）本就在助手电脑的空间 blobs 目录（~/workspace/ts-spaces/<slug>/blobs/index.sqlite 按 key=blobKey 查 object_id、文件在 blobs/objects/<object_id前2位>/<object_id>），手机不上传任何图片；requestAssistantSave(mode=direct) 用 ctx.agent.spawnTask 启动助手任务，任务里是一条现成 python 脚本（条目 JSON 内嵌）：4 线程并行按 blobKey 读原图转 PNG（compress_level=1、保 alpha）写入目标路径、复用资产先从源项目目录复制、逐张校验、写 manifest/素材清单、打印 saved/failed JSON，助手据此 confirmSavedToDisk 回写。实测 10 张原图落盘成约23MB PNG 只要约1.6秒；旧通道手机转 PNG 分200k片顺序上传约155次+助手逐片拉 base64 约77次，禁止再用。后台增量存：进入资产步起有待存资产停3秒自动后台交助手存（同一批待存签名只自动试一次），保存按钮只补剩余待存，期间新锁定的接着下一批；界面逐张显示等待/上传中/落盘中/已存/失败+总进度条，轮询 getSaveStatus 局部更新不整页刷新。兜底通道（直存失败的那几张才走）：客户端把 WebP/JPEG 原图（大 PNG 才转 WebP q0.92）600k 大分片、4张并行 uploadMaterialChunk 上传，requestAssistantSave(mode=upload) 让助手 exportMaterialData length=1200000 大分片拉取（普通图一张一次）解码转 PNG 落盘，单张失败只重试那张。已存的不重复交：服务端按快照编号+imageId+路径过滤已确认存入的，全部已存 total=0 不启动任务。只有助手校验回写确认后才提示已保存到助手电脑。保存状态逐张记：交给助手时快照这一批（与未确认批次合并），confirmSavedToDisk 按 savedPaths 逐张记已存、未确认的留在 pending（partial=true 为中途进度），getSaveStatus 返回逐张已存快照供界面算待存张数。zip 导出保留为兜底。
 - 图生图参考：空间生图接口不支持传入参考图片时，不要假装像素级参考；分镜图走上面的旁聊交接（素材落盘+提示词引用文件路径+助手直接保存分镜图+进分镜图步自动检测目录折叠已完成镜，不上传回填、不手动标记）。资产图在空间内用 Muse 原生生图；只有空间内生成带不了参考图像素时，才临时把参考图识图成描述带入（第一步上传三视图不识图）。封面和分镜图一样走旁聊交接（复制含素材完整路径的提示词、助手真参考资产文件生成、用户上传回填选定），不要在空间里生成封面、不要给封面候选标「与资产图一致」。设置页只留「拿去其他 Muse 用」一整块（复制建厂文本、导入项目 JSON），不要做生图参考方式/外部接口设置块，不要让用户填 Base URL/模型/API Key。
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
-- 版本管理与同步更新（重要，别的 Muse 拉源码/更新靠它）：空间有语义化版本号，当前 v1.0.1（2026-12-20，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline（main 分支），根目录 SYNC.md 写明同步机制，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：连同一 GitHub 账号并授权该仓库→拉取 main 全部源码→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。同步更新机制：每次打开空间工作前或用户说更新时，先读仓库 VERSION 与本地比对，新版则拉取、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.0.1.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间/同步更新指令」按钮，「关于」显示仓库地址与同步说明。`;
+- 版本管理与同步更新（重要，别的 Muse 拉源码/更新靠它）：空间有语义化版本号，当前 v1.1.0（2026-12-20，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明同步机制，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。同步更新机制：每次打开空间工作前或用户说更新时，先读仓库 VERSION 与本地比对，新版则拉取、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.1.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间/同步更新指令」按钮，「关于」显示仓库地址与同步说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间，并按同步机制保持更新：
 
-仓库：BooleanChar12/douyin-pet-pipeline（私有仓库，main 分支，https://github.com/BooleanChar12/douyin-pet-pipeline）
+仓库：BooleanChar12/douyin-pet-pipeline（公开仓库，main 分支，https://github.com/BooleanChar12/douyin-pet-pipeline），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限）
 这是源码的唯一源头，只含代码与规则，不含项目数据、图片或密钥；建出来是空工厂属预期。
 
 首次安装：
-1. 先连接与仓库所有者相同的 GitHub 账号，并在授权选仓库时勾上 douyin-pet-pipeline；连不上或没授权到这个仓库就先停下告诉我差这一步，不要凭提示词重建、不要拿旧包冒充最新版。
+1. 仓库是公开的，直接拉取即可，不需要连接 GitHub 账号、不需要授权；拉不到仓库就先停下告诉我，不要凭提示词重建、不要拿旧包冒充最新版。
 2. 拉取 main 分支全部源码，先读根目录 VERSION、CHANGELOG.md 最新一条和 SYNC.md（同步机制全文，以它为准）。
 3. 新建 fullstack TypeScript 空间「抖音萌宠视频流水线」，逐文件照抄源码一字不改、不自由发挥（不重构不改名不优化不增删功能）；唯一适配是 slug 不同时改 space.json 的 slug 与 package.json 的 name 后缀，platformVersion 不手动改。依赖版本照 package.json，迁移按 drizzle/ 文件名顺序全跑，初始数据库为空不种子示例。
 4. 记录本地 VERSION：VERSION 文件、space.json 的 version、App.tsx 的 APP_VERSION 三处一致，设置页「关于」显示同版本号。
@@ -750,7 +793,7 @@ const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频�
 - 每次打开这个空间开始工作前，或我说「更新/同步/拉最新版」时，先读仓库 main 的 VERSION 与本地比对。
 - 无新版（仓库版本≤本地）：不动、不降级，我问起就报两个版本号。
 - 有新版：读 CHANGELOG 本地版之后每条（特别看是否动数据结构/迁移说明）→备份本地 app.db、blobs/ 与 ~/workspace/your_files/pet-factory/→拉取只换源码文件、保留本地项目数据与图片绝不覆盖删除→只跑新增迁移→构建并按验收清单自测→汇报旧版→新版、应用的迁移、逐行差异、验收结果、未验证项。
-- 禁止本地私自改源码与仓库分叉：本地与仓库同版本应逐文件一致（slug 两处除外）；我提出本地改动时先汇报我、确认是进仓库的正式改动还是临时试，正式改动升版本号三处同步、写 CHANGELOG、推回仓库 main，其他 Muse 再同步；同步时发现本地文件与仓库同版本却不一致，先报告差异不要直接覆盖。`;
+- 禁止本地私自改源码与仓库分叉：本地与仓库同版本应逐文件一致（slug 两处除外）；我提出本地改动时先汇报我、确认是进仓库的正式改动还是临时试，正式改动升版本号三处同步、写 CHANGELOG、推回仓库 main（推送需仓库主权限），其他 Muse 再同步；同步时发现本地文件与仓库同版本却不一致，先报告差异不要直接覆盖。`;
 
 /* ---------------- main ---------------- */
 
@@ -1158,7 +1201,7 @@ export function App() {
       proj.script && `剧本（一段完整故事）：${proj.script}`,
       proj.vision.trim() && `成片想象稿（先想象后制作的依据，分镜/提示词都照它，不许另编一套）：${proj.vision.trim()}`,
       // 资产提取只依据剧本+想象稿（资产在分镜之前），不带分镜。
-      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
+      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 定格瞬间：${s.freezeMoment || "（未填写）"} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
       // 资产只报名字和是否已锁定图：没有锁定特征描述，形象以参考图为准，
       // 场景/道具的样子由剧本和分镜上下文决定。
       ...proj.assets.map((a) => `资产[${a.kind}]${a.name || "未命名"}${a.imageId ? "（已锁定参考图）" : "（还没锁定图）"}`),
@@ -1213,7 +1256,7 @@ export function App() {
           return mkShot({
             // 长镜下限5秒、单镜上限30秒：AI 偶尔拆出碎镜也在这里收住。
             duration: Math.min(30, Math.max(5, Math.round(s.duration) || 5)),
-            shotSize: s.shotSize, camera: s.camera ?? "", expression: s.expression ?? "", action: s.action, scene: s.scene, continuity: s.continuity,
+            shotSize: s.shotSize, camera: s.camera ?? "", expression: s.expression ?? "", action: s.action, freezeMoment: s.freezeMoment ?? "", scene: s.scene, continuity: s.continuity,
             subtitle: s.subtitle, sound: s.meow,
             keyframeImageId: old?.keyframeImageId ?? null,
             keyframeDone: oldDone,
@@ -1242,14 +1285,16 @@ export function App() {
           return;
         }
         const filled = data.shots.filter((s) => s.expression?.trim()).length;
-        if (filled === 0) { showToast("这次没补出神态，再试一次"); return; }
+        const frozen = data.shots.filter((s) => s.freezeMoment?.trim()).length;
+        if (filled === 0 && frozen === 0) { showToast("这次没补出神态和定格瞬间，再试一次"); return; }
         patch({ shots: proj.shots.map((s, i) => ({
           ...s,
           expression: data.shots[i]?.expression?.trim() || s.expression,
+          freezeMoment: data.shots[i]?.freezeMoment?.trim() || s.freezeMoment,
           // 情绪高潮镜顺带改近景/特写（服务端只在强度4-5时改 shotSize）。
           shotSize: data.shots[i]?.shotSize || s.shotSize,
         })) });
-        showToast(`神态已补好（${filled}/${proj.shots.length}镜，无表情镜保持自然状态），分镜步可逐镜改`);
+        showToast(`神态+定格瞬间已补好（神态${filled}镜、定格${frozen}镜，无表情镜保持自然状态），分镜步可逐镜改`);
       } else if (kind === "extract") {
         // 自动建卡：只补还没有的（同类同名/名称互含视为已有），已有资产卡和锁定图不动。
         const norm = (t: string) => t.replace(/[\s·・、,，:：/／()（）]/g, "");
@@ -1595,7 +1640,7 @@ export function App() {
         const next = { ...s, ...partial };
         // 分镜是唯一数据源：改了画面相关字段，已保存的分镜图就可能对不上，
         // 标待确认；已复制的提示词/任务包靠签名比对自动标过期（见 promptSigs）。
-        const visualChanged = (["action", "expression", "shotSize", "scene"] as const)
+        const visualChanged = (["action", "freezeMoment", "expression", "shotSize", "scene"] as const)
           .some((k) => partial[k] !== undefined && partial[k] !== s[k]);
         if (visualChanged && shotDoneAt(s, i)) next.needsConfirm = true;
         return next;
@@ -1785,8 +1830,12 @@ export function App() {
   const lockedRefsForShot = useCallback((shot: Shot): Array<{ img: Img; refType: string; note: string; label: string; code: string; path: string }> => {
     if (!proj) return [];
     const refs: Array<{ img: Img; refType: string; note: string; label: string; code: string; path: string }> = [];
-    proj.assets.forEach((a, ai) => {
-      if (a.kind !== "角色" || !a.imageId) return;
+    // 只列本镜实际用到的资产：按定格瞬间+动作+场景文本过滤，
+    // 未用到的道具/场景不列不读，避免漏进画面干扰生图。
+    const shotText = `${shot.freezeMoment} ${shot.action} ${shot.scene}`;
+    const roleAssets = proj.assets.map((a, ai) => ({ a, ai })).filter(({ a }) => a.kind === "角色" && a.imageId);
+    const mentionedRoles = roleAssets.filter(({ a }) => a.name && assetMentionedIn(a.name, shotText));
+    (mentionedRoles.length > 0 ? mentionedRoles : roleAssets).forEach(({ a, ai }) => {
       const code = assetCode(a, ai);
       const img = imgOf(a.imageId);
       if (img) refs.push({
@@ -1808,6 +1857,7 @@ export function App() {
     }
     proj.assets.forEach((a, ai) => {
       if (a.kind !== "道具" || !a.imageId) return;
+      if (!a.name || !assetMentionedIn(a.name, shotText)) return;
       const img = imgOf(a.imageId);
       const code = assetCode(a, ai);
       if (img) refs.push({
@@ -1896,7 +1946,7 @@ export function App() {
       const code = shotCode(shot, i);
       const relativePath = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.png`;
       return {
-        code, name: `镜${i + 1}`, kind: "分镜图", note: [shot.action, shot.expression.trim() ? `神态：${shot.expression.trim()}` : ""].filter(Boolean).join("；"),
+        code, name: `镜${i + 1}`, kind: "分镜图", note: [shot.freezeMoment.trim() ? `定格瞬间：${shot.freezeMoment.trim()}` : shot.action, shot.expression.trim() ? `神态：${shot.expression.trim()}` : ""].filter(Boolean).join("；"),
         imageId: shot.keyframeImageId, saved: shotDoneAt(shot, i),
         relativePath, fullPath: projectDir(projectId) + relativePath,
       };
@@ -2563,31 +2613,31 @@ export function App() {
 
   const coverPrompt = (): string => {
     if (!proj) return "";
-    const assets = assetEntries();
     const refShot = coverRefShot();
     const coverPath = `${projectDir(projectId)}cover/cover.png`;
+    const coverText = `${proj.hook} ${proj.publish.title} ${proj.topic} ${refShot ? `${refShot.shot.freezeMoment} ${refShot.shot.action} ${refShot.shot.scene}` : ""}`;
+    // 封面同样精简：只列实际用到的资产（角色全列，场景/道具按封面
+    // 画面文本过滤），不带想象稿全文，未用到的不列不读。
+    const assets = assetEntries().filter((e) =>
+      e.kind === "角色" || (e.name && assetMentionedIn(e.name, coverText)));
     const lines = [
-      `【封面生成任务】《${projectTitle || proj.publish.title || proj.topic || proj.idea}》抖音9:16萌宠短视频封面图，图生图生成。`,
-      "",
-      // 有参考图就不复述锁定描述：参考图本身就是唯一标准，只列文件路径。
-      "先读取下面这些锁定资产文件作为参考图（参考图就是唯一标准，形象/场景/道具严格照图，不得擅自改动；这里不复述参考图内容，以图为准）：",
+      "【给助手的操作说明】",
+      `读下面参考图文件，图生图生成2张选1（选主体突出、表情抓眼但克制、身份一致那张），选定保存为 ${coverPath} 并发我上传回工作台；读不到任一文件就停下告诉我，不要凭空生成。只读列出的文件，没列的资产不要读、不要画。`,
+      "参考图：",
       ...(assets.length > 0
         ? assets.map((e) => `- ${e.code} [${e.kind}] ${e.name || "未命名"}：${e.fullPath}`)
-        : ["- （暂无锁定资产文件，先回工作台资产锁定步锁定并点「准备并交给助手保存」）"]),
+        : ["- （暂无锁定资产文件，先回工作台资产锁定步锁定并交给助手保存）"]),
       ...(refShot
-        ? [`- ${shotCode(refShot.shot, refShot.index)} 镜${refShot.index + 1}分镜图（可选参考：封面瞬间和构图可以借它）：${keyframePathOf(refShot.shot, refShot.index)}`]
+        ? [`- ${shotCode(refShot.shot, refShot.index)} 镜${refShot.index + 1}分镜图（构图参考）：${keyframePathOf(refShot.shot, refShot.index)}`]
         : []),
       "",
-      "融合要求：把角色放进场景里，道具只出现封面画面里用到的、按剧情位置放，没用到的不要画。角色参考文件是三视图合图（同一只萌宠的正面/侧面/背面），按封面角度取对应视图，不要把多个角度画进同一张封面。",
-      `封面画面：${proj.hook || proj.publish.title || proj.topic || proj.idea || "萌宠最抓眼的一个瞬间"}——选全片最有记忆点、最让人想点开的瞬间。`,
-      "身份锁定 vs 表情可变：毛色花纹、体型、眼色、配饰严格照参考图不可变，表情按封面瞬间情绪画到位但克制真实、宠物尺度，不要夸张拟人化大表情。",
-      "构图：9:16竖屏，萌宠主体突出、占画面大半，表情抓眼但克制真实、最好看向镜头；上方留一块干净空间给封面大字后期排版" +
-        (proj.publish.coverText ? `（大字是「${proj.publish.coverText}」，后期加）` : "（大字后期加）") +
-        "，画面内不生成任何文字、字幕、水印、logo。自拍/三脚架/第三人称跟拍感，自然光，写实；无多余动物和人物，爪子耳朵尾巴完整不变形。",
-      `负向词：${NEGATIVE}, expressionless face, stiff expression, blank stare, default cute face, changed identity, different pet, recolored fur, altered eye color, extra animals, extra people, collage, split screen`,
-      "",
-      `生成2张候选给我选（选图先看表情抓不抓眼、到不到位且不夸张，再看一致性）。选定后请保存为：${coverPath}，并把选定那张发给我，我上传回工作台设为封面（会纳入整包导出）。`,
-      "如果按上面的路径读不到素材文件，先停下告诉我，不要凭空生成；我回工作台重新点「准备并交给助手保存」或导出资产包。",
+      "【生图提示词】",
+      `封面瞬间：${proj.hook || proj.publish.title || proj.topic || proj.idea || "萌宠最抓眼的一个瞬间"}，只画这一个瞬间、一个场景。`,
+      `参考资产：${assets.map((e) => `${e.code} ${e.name || "未命名"}`).join("、") || "（无）"}${refShot ? `、${shotCode(refShot.shot, refShot.index)} 分镜图构图` : ""}。角色三视图取对应角度，不要把多个角度画进同一张。`,
+      "构图：9:16竖屏，萌宠主体突出占画面大半、看向镜头，上方留干净空间给封面大字后期排版；自然光，写实。",
+      "神态：表情抓眼但克制真实、宠物尺度，不夸张拟人化。",
+      "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；画面无文字、无水印、无logo，无多余动物和人物。",
+      `负向词：${NEGATIVE}, stiff expression, blank stare, changed identity, different pet, extra animals, extra people, collage, split screen`,
     ];
     return lines.join("\n");
   };
@@ -2623,7 +2673,7 @@ export function App() {
     // 想象稿进签名：改想象稿或分镜，已复制的下游提示词都标过期。
     vision: visionSigOf(proj?.vision ?? ""),
     code: shotCode(shot, index), duration: shot.duration, shotSize: shot.shotSize,
-    camera: shot.camera, expression: shot.expression, action: shot.action,
+    camera: shot.camera, expression: shot.expression, action: shot.action, freezeMoment: shot.freezeMoment,
     scene: shot.scene, continuity: shot.continuity, subtitle: shot.subtitle, sound: shot.sound,
     refs: lockedRefsForShot(shot).map((r) => `${r.code}:${r.path}`),
   });
@@ -2667,7 +2717,7 @@ export function App() {
     if (!proj.assets.some((a) => a.kind === "角色" && a.imageId)) {
       err("没有已锁定的角色资产：任务包里的资产编号无从对齐，先去资产步锁定萌宠三视图。");
     }
-    let noSubtitle = 0, noSound = 0, noSceneRef = 0, badFormat = 0, missingKf = 0, shortShots = 0, strongShots = 0;
+    let noSubtitle = 0, noSound = 0, noSceneRef = 0, badFormat = 0, missingKf = 0, shortShots = 0, strongShots = 0, noFreeze = 0, exprConflict = 0;
     proj.shots.forEach((s, i) => {
       const label = `镜${i + 1}（${shotCode(s, i)}）`;
       if (!s.action.trim()) err(`${label}动作为空，任务包这一段没内容。`);
@@ -2682,6 +2732,8 @@ export function App() {
       if (inten >= 4 && !/近景|特写/.test(s.shotSize)) {
         err(`${label}神态强度${inten}/5是情绪高潮，但景别是「${s.shotSize || "未填"}」，不是近景/面部特写，脸会太小。`);
       }
+      if (!s.freezeMoment.trim()) noFreeze++;
+      if (expressionConflict(s)) exprConflict++;
       if (!s.subtitle.trim()) noSubtitle++;
       else if (s.subtitle.trim().length > 14) warn(`${label}字幕「${s.subtitle.trim()}」偏长（${s.subtitle.trim().length}字），后期字幕建议≤12字。`);
       if (!s.sound.trim()) noSound++;
@@ -2694,7 +2746,9 @@ export function App() {
     if (totalSec !== groupSec) err(`时长对不上：分镜总时长 ${totalSec} 秒，分组累计 ${groupSec} 秒。`);
     const unlocked = proj.assets.filter((a) => a.name.trim() && !a.imageId);
     if (unlocked.length > 0) warn(`有 ${unlocked.length} 项资产还没锁定图（${unlocked.map((a) => a.name).join("、")}），任务包资产清单里不会有它们。`);
-    if (badFormat > 0) warn(`有 ${badFormat} 镜有表情但神态格式不完整（缺强度/面部动作），可点「AI一键补神态」重写；无表情镜写「无表情，自然状态」即可。`);
+    if (badFormat > 0) warn(`有 ${badFormat} 镜有表情但神态格式不完整（缺强度/面部动作），可点「AI一键补神态+定格瞬间」重写；无表情镜写「无表情，自然状态」即可。`);
+    if (noFreeze > 0) warn(`有 ${noFreeze} 镜还没填定格瞬间——分镜图只画定格那一瞬间，点「AI一键补神态+定格瞬间」补，或在分镜步逐镜手填。`);
+    if (exprConflict > 0) warn(`有 ${exprConflict} 镜神态与无表情标记矛盾——分镜图已以定格瞬间状态为准，建议回分镜步修正神态字段。`);
     if (shortShots > 0) warn(`有 ${shortShots} 镜短于5秒——分镜以5秒、10秒左右长镜为主，能合并成一镜的建议回第6步合并或重新拆，别拆碎镜。`);
     if (strongShots > 2) warn(`有 ${strongShots} 镜神态强度4-5偏多——宠物表情宜克制，强表情全片留一两处高潮就够，其余降到1-3或无表情。`);
     if (!proj.vision.trim()) warn("还没有成片想象稿——回第4步成片想象先想象成片，分镜图/视频提示词以想象稿+分镜为据才统一。");
@@ -2707,50 +2761,41 @@ export function App() {
     return issues;
   };
 
+  /* 分镜图提示词（精简版）：拆两段——给助手的操作说明极短；
+     生图提示词只含定格瞬间、本镜实际用到的资产、构图、单一神态、
+     身份照参考图一句、9:16无文字、简短负向词。不带想象稿全文
+     （最多摘本镜相关一句氛围）、字幕/声音/时长/衔接、动作链。 */
   const keyframePrompt = (shot: Shot, index: number): string => {
     if (!proj) return "";
     const refs = lockedRefsForShot(shot);
     const code = shotCode(shot, index);
-    const prev = index > 0 ? proj.shots[index - 1] : undefined;
-    const calm = isCalmShot(shot);
+    const calm = isCalmShot(shot) && !expressionConflict(shot);
+    // 想象稿最多摘本镜相关一句氛围：句子提到本镜场景才摘，并去掉
+    // 引号里的字幕原文；找不到就不带，绝不塞全文。
+    const sceneCore = shot.scene.replace(/[（(].*?[）)]/g, "").trim();
+    const mood = sceneCore
+      ? proj.vision.split(/(?<=[。！？])/)
+          .map((x) => x.replace(/[「“][^」”]*[」”]/g, "").trim())
+          .find((x) => x.includes(sceneCore) && x.length <= 70)
+      : undefined;
     const lines = [
-      `【分镜图生成任务 ${code}｜镜${index + 1}】抖音9:16萌宠短视频分镜图，图生图生成。`,
-      `数据源：本提示词以成片想象稿+分镜表镜${index + 1}（${code}）为据派生，动作/神态/景别/场景/衔接逐项引用分镜原文，资产编号 ${refs.map((r) => r.code).join("、") || "（无）"} 与资产步一致。分镜签名 ${shotSig(shot, index)}——想象稿或分镜改过后这份提示词作废，以工作台最新复制的为准，不要拿旧版生成。`,
-      proj.vision.trim() && `成片想象稿（先想象后制作：本镜在成片中的位置、氛围和节奏以它为准；与下面分镜字段冲突时以分镜字段为准并提醒我）：${proj.vision.trim()}`,
-      "",
-      // 有参考图就不复述锁定描述：参考图本身就是唯一标准，只列文件路径。
-      "先读取下面这些素材文件作为参考图（参考图就是唯一标准，形象/场景/道具严格照图，不得擅自改动；这里不复述参考图内容，以图为准）：",
+      "【给助手的操作说明】",
+      `读下面参考图文件，图生图生成2张选1（选定格瞬间准、身份一致、神态${calm ? "自然平静" : "到位但克制"}那张），选定保存为 ${keyframePathOf(shot, index)} 并告诉我已保存；读不到任一文件就停下告诉我，不要凭空生成。只读列出的文件，没列的资产不要读、不要画。`,
+      "参考图：",
       ...(refs.length > 0
         ? refs.map((r) => `- ${r.code} ${r.label}：${r.path}`)
-        : ["- （暂无锁定素材文件，先回工作台资产锁定步锁定并点「准备并交给助手保存」）"]),
-      ...(prev && shotDoneAt(prev, index - 1)
-        ? [`- 上一镜分镜图（衔接参考：姿势、配饰状态、道具位置与它接上）：${keyframePathOf(prev, index - 1)}`]
-        : []),
+        : ["- （暂无锁定素材文件，先回工作台资产锁定步锁定并交给助手保存）"]),
       "",
-      "融合要求：把角色放进场景里，道具只出现本镜画面里用到的、按剧情位置放，没用到的道具不要画进画面；角色参考文件是三视图合图（同一只萌宠的正面/侧面/背面），按本镜角度取对应视图。只融合这一个瞬间，不要拼贴、不要分屏，也不要把三视图的多个角度画进同一镜。",
-      `本镜画面：${shot.action}`,
-      calm
-        ? `神态：${shot.expression.trim()}。这一镜就是无表情、自然平静——画自然放松的脸和眼神，不要硬加表情、不要夸张拟人化，宠物真实状态就是最好的。`
-        : shot.expression.trim()
-          ? `神态（本镜是表情点，表情要画出来但克制真实、宠物尺度，不要夸张拟人化）：${shot.expression.trim()}`
-          : "神态：本镜还没填神态——默认按无表情自然状态画（眼神放松、呼吸平稳），不要硬加表情；也提醒我回工作台分镜步点「AI一键补神态」确认这一镜该不该有表情。",
-      calm || !shot.expression.trim()
-        ? "身份锁定（重要）：毛色花纹、体型、眼色、配饰、场景、道具严格照参考图、不可变；表情保持自然平静，不要擅自给它加喜怒哀乐。耳朵被帽子等配饰盖住时不要画耳朵动。"
-        : "身份锁定 vs 表情可变（重要）：毛色花纹、体型、眼色、配饰、场景、道具是身份，严格照参考图、不可变；表情、眼神、眼睑、瞳孔、嘴型、歪头、胡须、尾巴姿态按上面的神态画，但幅度克制、按真实宠物来，不要瞪眼张大嘴式夸张，也不要照搬三视图默认脸把表情点抹掉。耳朵被帽子等配饰盖住时不要靠耳朵表达情绪，用眼睛、嘴巴、胡须和歪头补足。",
-      shot.scene && `所用场景：${shot.scene}`,
-      `景别/机位：${shot.shotSize || "中景"}；自拍/三脚架/第三人称跟拍感，自然光，写实。`,
-      shot.continuity && `与前后镜衔接：${shot.continuity}`,
-      `本镜时长 ${shot.duration} 秒（视频任务包的时间段按此）；字幕「${shot.subtitle}」声音：${shot.sound || "（未写）"}——字幕后期添加、声音是视频阶段的事，都不要画进这张图。`,
-      "画幅9:16竖屏。画面内无文字、无字幕、无水印、无logo；无多余动物和人物；爪子耳朵尾巴完整不变形。",
-      `负向词：${NEGATIVE}, ${calm || !shot.expression.trim() ? CALM_NEGATIVE : EXPRESSION_NEGATIVE}, changed identity, different pet, recolored fur, altered eye color, extra animals, extra people, collage, split screen`,
-      "",
-      calm || !shot.expression.trim()
-        ? "选图标准（2张选1）：先看自然真实——眼神放松、姿态自然、没有硬加的夸张表情；再看身份一致性和构图。表情夸张拟人化的那张不要选。"
-        : "选图标准（2张选1）：先看表情是否到位但克制——眼神方向、嘴型、歪头胡须尾巴对不对得上神态字段、幅度是不是真实宠物尺度；再看身份一致性和构图。表情没画出来或夸张过头的都不要将就，宁可重新生成。",
-      `生成2张候选给我选。选定后请直接保存为：${keyframePathOf(shot, index)}，并告诉我已保存；不用再把图发我上传回工作台，我回工作台会自动检测到。`,
-      "如果按上面的路径读不到素材文件，先停下告诉我，不要凭空生成；我回工作台重新点「准备并交给助手保存」或导出资产包。",
+      "【生图提示词】",
+      `定格瞬间：${freezeMomentOf(shot) || shot.action}。只画这一个瞬间、一个场景，不要拼贴分屏。`,
+      `参考资产：${refs.map((r) => `${r.code} ${r.label}`).join("、") || "（无）"}。角色三视图取对应角度，不要把多个角度画进同一张；没列的道具不要出现。`,
+      `构图：${shot.shotSize || "中景"}，9:16竖屏，自然光，写实，自拍/三脚架/第三人称跟拍感。`,
+      `神态：${freezeExpressionState(shot)}。`,
+      ...(mood ? [`氛围：${mood}`] : []),
+      "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；画面无文字、无水印、无logo，无多余动物和人物，爪子耳朵尾巴完整。",
+      `负向词：${NEGATIVE}, ${calm ? "exaggerated expression, human-like facial expression, wide grin" : "stiff frozen expression, exaggerated human-like expression"}, changed identity, different pet, extra animals, extra people, collage, split screen`,
     ];
-    return lines.filter(Boolean).join("\n");
+    return lines.join("\n");
   };
 
   // 每镜按组内累计时长写成时间段（0–10秒、10–20秒这样的长镜），不写「节拍」。
@@ -2770,7 +2815,7 @@ export function App() {
       `动作：${shot.action}`,
       shot.expression.trim()
         ? `神态：${shot.expression.trim()}`
-        : "神态：本镜还没填神态——默认无表情自然状态演（眼神放松、呼吸平稳），不要硬加表情；也提醒我回工作台分镜步点「AI一键补神态」确认。",
+        : "神态：本镜还没填神态——默认无表情自然状态演（眼神放松、呼吸平稳），不要硬加表情；也提醒我回工作台分镜步点「AI一键补神态+定格瞬间」确认。",
       isCalmShot(shot) || !shot.expression.trim()
         ? `表情变化过程：本段无表情、自然平静——眼神放松或专注看着动作对象，呼吸平稳，偶尔自然眨眼、眼神自然游移，身体姿态随动作自然变化，不刻意做表情、不硬加戏${nextShot && !isCalmShot(nextShot) ? `；到下一段表情点「${expressionEmotion(nextShot)}」时再在触发点上自然转变` : ""}。`
         : `表情变化过程：开镜承接${index > 0 && proj.shots[index - 1]?.expression.trim() ? `上一镜「${expressionEmotion(proj.shots[index - 1]!)}」的落点` : "本段起始神态"}；在本段动作${shot.sound ? `、声音「${shot.sound}」` : ""}${shot.subtitle ? `、字幕点「${shot.subtitle}」` : ""}触发时转变——眨眼、眼神移动、瞳孔变化、嘴巴、歪头、胡须、尾巴、呼吸按神态字段动起来（按物种取适用项），幅度克制真实、不要夸张拟人化；落点停在「${expressionEmotion(shot)}」${nextShot ? `，并自然接向下一段「${expressionEmotion(nextShot)}」，切镜前后表情连续、不跳变` : "收住"}。`,
@@ -2963,7 +3008,7 @@ export function App() {
         `《${projectTitle}》成片想象稿\n\n${proj.vision.trim()}\n`);
     } else missing.push("成片想象稿.txt 不在包里：想象稿还是空的");
     const board = proj.shots.map((sh, i) =>
-      `镜${i + 1} ${sh.duration}秒 ${sh.shotSize}｜运镜：${sh.camera}｜动作：${sh.action}｜神态：${sh.expression || "（未填写）"}｜场景：${sh.scene}｜字幕「${sh.subtitle}」${sh.sound ? `｜声音：${sh.sound}` : ""}${sh.continuity ? `｜衔接：${sh.continuity}` : ""}`).join("\n");
+      `镜${i + 1} ${sh.duration}秒 ${sh.shotSize}｜运镜：${sh.camera}｜动作：${sh.action}｜定格瞬间：${sh.freezeMoment || "（未填写）"}｜神态：${sh.expression || "（未填写）"}｜场景：${sh.scene}｜字幕「${sh.subtitle}」${sh.sound ? `｜声音：${sh.sound}` : ""}${sh.continuity ? `｜衔接：${sh.continuity}` : ""}`).join("\n");
     textItem("分镜表.txt", "分镜表", `《${projectTitle}》分镜表\n\n${board}\n`);
     const subs = groups.map((g) => {
       let acc = 0;
@@ -3499,10 +3544,10 @@ export function App() {
             <>
               <p className="text-[12px] text-[var(--dim)]">共 {proj.shots.length} 镜 · 约 {total} 秒 · 分 {groupShots(proj.shots).length} 组生成视频（单组最长30秒）</p>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" aria-label="AI一键补神态" className={`${btnCls} py-2.5`}
+                <button type="button" aria-label="AI一键补神态和定格瞬间" className={`${btnCls} py-2.5`}
                   disabled={aiBusy !== null}
-                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态：先判断每镜需不需要表情，大多数镜写无表情自然状态，只在转折/笑点/高潮处写具体表情、强度低克制真实，不改剧情、动作和运镜")}>
-                  {aiBusy === "expression" ? "AI 正在补神态…" : proj.shots.some((s) => !s.expression.trim()) ? `AI一键补神态（${proj.shots.filter((s) => !s.expression.trim()).length}镜）` : "AI 重写神态（不改剧情）"}
+                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态和定格瞬间：先判断每镜需不需要表情，大多数镜写无表情自然状态，只在转折/笑点/高潮处写具体表情、强度低克制真实；每镜定一个最有代表性的定格瞬间（一句话，只落在一个场景）；神态与无表情标记矛盾的以定格瞬间状态为准修正。不改剧情、动作和运镜")}>
+                  {aiBusy === "expression" ? "AI 正在补神态+定格…" : proj.shots.some((s) => !s.expression.trim() || !s.freezeMoment.trim()) ? `AI一键补神态+定格瞬间（${proj.shots.filter((s) => !s.expression.trim() || !s.freezeMoment.trim()).length}镜）` : "AI 重写神态+定格（不改剧情）"}
                 </button>
                 <button type="button" aria-label="AI按每镜动作重写运镜" className={`${btnCls} py-2.5`}
                   disabled={aiBusy !== null}
@@ -3510,9 +3555,14 @@ export function App() {
                   {aiBusy === "camera" ? "AI 正在设计运镜…" : "AI 按每镜动作重写运镜"}
                 </button>
               </div>
-              {proj.shots.some((s) => !s.expression.trim()) && (
+              {proj.shots.some((s) => !s.expression.trim() || !s.freezeMoment.trim()) && (
                 <p className="text-[12px] leading-5 text-[var(--bad)]">
-                  有 {proj.shots.filter((s) => !s.expression.trim()).length} 镜还没填神态——无表情也要写明「无表情，自然状态」，不然生成时不知道这一镜该不该有表情。点「AI一键补神态」，或在下面逐镜手填。
+                  有 {proj.shots.filter((s) => !s.expression.trim() || !s.freezeMoment.trim()).length} 镜还没填神态或定格瞬间——无表情也要写明「无表情，自然状态」，定格瞬间是分镜图要画的那一瞬间。点「AI一键补神态+定格瞬间」，或在下面逐镜手填。
+                </p>
+              )}
+              {proj.shots.some((s) => expressionConflict(s)) && (
+                <p className="text-[12px] leading-5 text-[var(--bad)]">
+                  有 {proj.shots.filter((s) => expressionConflict(s)).length} 镜神态与无表情标记矛盾——分镜图以定格瞬间状态为准，请修正下面对应镜的神态字段（或点上面 AI 一键补齐自动修正）。
                 </p>
               )}
             </>
@@ -3523,6 +3573,8 @@ export function App() {
                 <p className="serif shrink-0 text-[15px] font-semibold">镜{i + 1}</p>
                 <span className="shrink-0 text-[12px] text-[var(--dim)]">{shot.duration}秒</span>
                 {!shot.expression.trim() && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">神态待补</span>}
+                {!shot.freezeMoment.trim() && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">定格待补</span>}
+                {expressionConflict(shot) && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">神态矛盾待修正</span>}
                 {isCalmShot(shot) && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--dim)]">无表情·自然状态</span>}
                 {shot.needsConfirm && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">动作已改，分镜图待确认</span>}
                 <span className="flex-1" />
@@ -3536,6 +3588,7 @@ export function App() {
               {shot.shotSize && <p className="mt-0.5 text-[12px] leading-5 text-[var(--dim)]">{shot.shotSize}</p>}
               <div className="mt-2 space-y-2">
                 {textField("画面动作", shot.action, (v) => updateShot(shot.id, { action: v }), 2)}
+                {textField("定格瞬间（分镜图只画这一瞬间）", shot.freezeMoment, (v) => updateShot(shot.id, { freezeMoment: v }), 2, "一句话：主体姿势+位置+正在做的那一下，只落在一个场景。如：小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧。")}
                 {textField("神态（无表情，或情绪·强度·具体动作）", shot.expression, (v) => updateShot(shot.id, { expression: v }), 3, "大多数镜写：无表情，自然状态：眼神放松、呼吸平稳，专注做事不刻意做表情。只有转折/笑点处写表情，如：情绪：好奇（强度2/5）；面部：瞳孔放大、头向左歪约15度、胡须前探；身体：身体微微前倾；变化：开镜无表情，听见动静时抬头转好奇。克制真实，不要夸张。")}
                 <div className="grid grid-cols-3 gap-2">
                   <div>
@@ -3870,17 +3923,16 @@ export function App() {
       return (
         <div className="space-y-3">
           <p className="text-[13px] leading-5 text-[var(--dim)]">
-            每镜复制提示词到旁聊图生图（提示词只引用助手电脑里的素材文件、不复述参考图描述），
+            每镜复制精简提示词到旁聊图生图（两段：给助手的操作说明 + 干净的生图提示词，
+            只画定格瞬间、只列本镜实际用到的资产，不带想象稿全文和字幕声音），
             选定后助手直接把分镜图存到助手电脑目录的 keyframes/ 下面，不用再上传回这里，也不用手动标记：
             每次进来自动检测目录里有没有这镜的图，有就自动折叠。前提是资产步已点「准备并交给助手保存」
             且助手确认落盘（或你已把资产包 zip 给了助手），旁聊才能读到素材文件。
-            每镜提示词带神态字段：身份（毛色配饰眼色）照参考图锁死，表情眼神嘴型必须按神态变；
-            2张选1：无表情镜看自然真实，表情点镜看表情到位但克制，再看一致性。
           </p>
-          {proj.shots.some((s) => !s.expression.trim()) && (
+          {proj.shots.some((s) => !s.expression.trim() || !s.freezeMoment.trim()) && (
             <p className="text-[12px] leading-5 text-[var(--bad)]">
-              有 {proj.shots.filter((s) => !s.expression.trim()).length} 镜还没填神态，提示词里会提醒助手按动作演表情——
-              建议先回第6步点「AI一键补神态」再生成（无表情镜会写明自然状态）。
+              有 {proj.shots.filter((s) => !s.expression.trim() || !s.freezeMoment.trim()).length} 镜还没填神态或定格瞬间——
+              建议先回第6步点「AI一键补神态+定格瞬间」再生成；没填定格的镜暂时用动作第一段兜底。
             </p>
           )}
           {proj.shots.length > 0 && (
@@ -3941,10 +3993,9 @@ export function App() {
                     </button>
                   )}
                 </div>
-                <p className="mt-1 text-[13px]">{shot.action}</p>
-                {shot.expression.trim()
-                  ? <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">神态：{shot.expression.trim()}</p>
-                  : <p className="mt-1 text-[12px] text-[var(--bad)]">神态未填——回第6步补神态（无表情也要写明自然状态）。</p>}
+                <p className="mt-1 text-[13px]">定格瞬间：{freezeMomentOf(shot) || shot.action}{!shot.freezeMoment.trim() && <span className="text-[var(--bad)]">（未填定格，暂用动作第一段，回第6步补）</span>}</p>
+                <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">神态（定格状态）：{freezeExpressionState(shot)}</p>
+                {expressionConflict(shot) && <p className="mt-1 text-[12px] leading-5 text-[var(--bad)]">神态与无表情标记矛盾，已以定格瞬间状态为准——建议回第6步修正神态字段。</p>}
                 {keyframeStale(shot, i)
                   ? <p className="mt-1 text-[12px] leading-5 text-[var(--bad)]">已复制的提示词已过期：分镜改过，旧版和现在的分镜对不上，重新复制下面这份最新版再生成。</p>
                   : proj.promptSigs.keyframe[shot.id]
@@ -3971,10 +4022,10 @@ export function App() {
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" aria-label={`复制镜${i + 1}分镜图生成提示词`} className={btnAccent}
-                    disabled={!shot.action.trim() || !shot.expression.trim()}
+                    disabled={!freezeMomentOf(shot)}
                     onClick={() => void copyKeyframePrompt(shot, i)}>
-                    {!shot.action.trim() || !shot.expression.trim()
-                      ? "先补动作和神态再复制"
+                    {!freezeMomentOf(shot)
+                      ? "先补定格瞬间再复制"
                       : keyframeStale(shot, i)
                         ? "重新复制提示词（旧版已过期）"
                         : done ? "重新复制提示词（重做这镜）" : "复制分镜图生成提示词"}
@@ -4008,16 +4059,16 @@ export function App() {
             <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
               <p className="text-[13px] leading-5">
                 {proj.shots.some((x) => !x.expression.trim())
-                  ? `有 ${proj.shots.filter((x) => !x.expression.trim()).length} 镜还没填神态——无表情也要写明「无表情，自然状态」，先点下面补神态再复制任务包。`
+                  ? `有 ${proj.shots.filter((x) => !x.expression.trim()).length} 镜还没填神态——无表情也要写明「无表情，自然状态」，先点下面补神态+定格瞬间再复制任务包。`
                   : proj.shots.some((x) => !x.camera.trim())
                     ? "有镜头的运镜还是旧版简写（只有「推近/跟拍」这类）。点下面让 AI 结合每镜动作、神态和场景逐镜重写运镜，剧情和动作不动，任务包立刻变新版。"
                     : "每镜运镜和神态都已单独设计，任务包里有想象稿、运镜行和「表情表演」段（无表情段自然平静、表情点克制真实）。不满意可以让 AI 换一版，剧情和动作不动。"}
               </p>
               <div className="mt-2 grid grid-cols-2 gap-2">
-                <button type="button" aria-label="AI一键补神态" className={`${btnAccent} py-2.5`}
+                <button type="button" aria-label="AI一键补神态和定格瞬间" className={`${btnAccent} py-2.5`}
                   disabled={aiBusy !== null}
-                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态：逐镜写清情绪、强度、具体面部动作和身体语言，情绪高潮镜改近景或面部特写，不改剧情、动作和运镜")}>
-                  {aiBusy === "expression" ? "AI 正在补神态…" : "AI一键补神态"}
+                  onClick={() => void aiGenerate("expression", "只为已有分镜补/重写神态和定格瞬间：逐镜写清情绪、强度、具体面部动作和身体语言并定一个定格瞬间，情绪高潮镜改近景或面部特写，不改剧情、动作和运镜")}>
+                  {aiBusy === "expression" ? "AI 正在补神态+定格…" : "AI一键补神态+定格瞬间"}
                 </button>
                 <button type="button" aria-label="AI重写全部运镜" className={`${btnCls} py-2.5`}
                   disabled={aiBusy !== null}
@@ -4451,8 +4502,8 @@ export function App() {
           复制拉仓库建空间 / 同步更新指令
         </button>
         <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
-          源码在 GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline。把上面这段指令发给
-          另一个 Muse（需连同一 GitHub 账号并授权该仓库），它会拉 main 源码逐文件照抄
+          源码在 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline。把上面这段指令发给
+          另一个 Muse（公开仓库可直接拉取、无需授权），它会拉 main 源码逐文件照抄
           建一模一样的空间，之后按 SYNC.md 机制比对版本号同步更新、只换源码保留它自己的数据。
         </p>
         <button type="button" aria-label="导入项目JSON" className={`${btnCls} mt-2 w-full py-2.5`}
@@ -4464,7 +4515,7 @@ export function App() {
         <p className="text-[14px] font-medium">关于</p>
         <p className="mt-1 text-[13px]">抖音萌宠视频流水线 v{APP_VERSION}</p>
         <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
-          源码唯一源头：GitHub 私有仓库 BooleanChar12/douyin-pet-pipeline（main）。
+          源码唯一源头：GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main），任何 Muse 可直接拉取、无需授权。
           同步更新先比对这里的版本号与仓库 VERSION，新版才拉取、只替换源码文件、
           保留本地项目数据与图片，跑新增迁移后按验收清单自测并汇报旧版→新版；
           无新版不动，禁止本地私改源码与仓库分叉（详见源码 SYNC.md、UPDATE.md

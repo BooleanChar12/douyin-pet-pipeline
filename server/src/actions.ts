@@ -228,6 +228,7 @@ const aiShot = z.object({
   camera: z.string(),
   expression: z.string(),
   action: z.string(),
+  freezeMoment: z.string(),
   scene: z.string(),
   continuity: z.string(),
   subtitle: z.string(),
@@ -433,7 +434,7 @@ async function buildMaterials(ctx: Ctx, projectId: number) {
     if (typeof s.keyframeImageId !== "number") return;
     const code = typeof s.code === "string" && s.code ? s.code : `K${String(i + 1).padStart(2, "0")}`;
     keyframeWanted.push({
-      code, name: `镜${i + 1}`, kind: "分镜图", note: [String(s.action ?? ""), s.expression ? `神态：${String(s.expression)}` : ""].filter(Boolean).join("；"),
+      code, name: `镜${i + 1}`, kind: "分镜图", note: [s.freezeMoment ? `定格瞬间：${String(s.freezeMoment)}` : String(s.action ?? ""), s.expression ? `神态：${String(s.expression)}` : ""].filter(Boolean).join("；"),
       imageId: s.keyframeImageId, dir: "keyframes",
       base: `${code}-shot${String(i + 1).padStart(2, "0")}`,
       reusedFrom: null,
@@ -490,7 +491,7 @@ async function buildMaterials(ctx: Ctx, projectId: number) {
     const code = typeof shot.code === "string" && shot.code ? shot.code : `K${String(i + 1).padStart(2, "0")}`;
     const relativePath = `keyframes/${code}-shot${String(i + 1).padStart(2, "0")}.png`;
     return {
-      code, name: `镜${i + 1}`, kind: "分镜图", note: [String(shot.action ?? ""), shot.expression ? `神态：${String(shot.expression)}` : ""].filter(Boolean).join("；"),
+      code, name: `镜${i + 1}`, kind: "分镜图", note: [shot.freezeMoment ? `定格瞬间：${String(shot.freezeMoment)}` : String(shot.action ?? ""), shot.expression ? `神态：${String(shot.expression)}` : ""].filter(Boolean).join("；"),
       imageId: typeof shot.keyframeImageId === "number" ? shot.keyframeImageId : null,
       saved: kfPresent ? kfPresent.has(code)
         : shot.keyframeDone === true || typeof shot.keyframeImageId === "number",
@@ -1004,7 +1005,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜/单场/单镜/重写运镜/一键补神态/发布包/资产增强提示词融合），结果由用户确认后才应用。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
     request: z.object({
       kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1052,19 +1053,19 @@ script 填一段完整的故事，约150-300字，一段话写完（不要分段
               : args.kind === "scene"
               ? `只重写用户指定的这一场，scenes 只填一场（title/action/dialogue/emotion），与前后场衔接。${empty}`
               : args.kind === "storyboard"
-                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表情点、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。expression 按下面神态方法写：大多数镜写「无表情，自然状态」，只在想象稿标出的表情点写具体表情，强度默认低、克制真实。scene 写所用场景名称，subtitle 写后期字幕短句（每句不超过12字；长镜可以一句字幕对应其中一个落点，没有合适字幕填空），meow 写这一镜的声音：默认无人声无旁白、只写宠物叫声或环境声（没有填空）；但上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期配音+对口型：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 写嘴巴开合对口型，expression 与歌词/台词情绪对齐但仍克制（嘴型开合、眼神、歪头随句意变，不要夸张大表情）；注明后期配音，不要用宠物叫声代替台词歌词。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}
+                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表情点、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：大多数镜写「无表情，自然状态」，只在想象稿标出的表情点写具体表情，强度默认低、克制真实。scene 写所用场景名称，subtitle 写后期字幕短句（每句不超过12字；长镜可以一句字幕对应其中一个落点，没有合适字幕填空），meow 写这一镜的声音：默认无人声无旁白、只写宠物叫声或环境声（没有填空）；但上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期配音+对口型：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 写嘴巴开合对口型，expression 与歌词/台词情绪对齐但仍克制（嘴型开合、眼神、歪头随句意变，不要夸张大表情）；注明后期配音，不要用宠物叫声代替台词歌词。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}
 ${empty}`
                 : args.kind === "shot"
-                  ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，无表情镜就保持自然状态）。
+                  ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作，freezeMoment 写定格瞬间一句话只落一个场景），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，无表情镜就保持自然状态）。
 ${EXPRESSION_GUIDE}
 ${CAMERA_GUIDE}
 ${empty}`
                   : args.kind === "camera"
-                  ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；其余字段（duration/expression/action/scene/continuity/subtitle/meow/group）原样抄回，不要增删镜、不要改动作。景别配合神态：无表情/低强度长镜以看清动作空间为主（中景中近景即可，不要为了看脸硬推特写）；只有 expression 强度4-5的情绪转折镜才改近景或面部特写（脸占画面宽度一半以上）、camera 落点停在脸上。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、情绪转折/高潮镜自动近景或面部特写、急推/甩镜整组最多一次。
+                  ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；其余字段（duration/expression/action/freezeMoment/scene/continuity/subtitle/meow/group）原样抄回，不要增删镜、不要改动作。景别配合神态：无表情/低强度长镜以看清动作空间为主（中景中近景即可，不要为了看脸硬推特写）；只有 expression 强度4-5的情绪转折镜才改近景或面部特写（脸占画面宽度一半以上）、camera 落点停在脸上。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、情绪转折/高潮镜自动近景或面部特写、急推/甩镜整组最多一次。
 ${CAMERA_GUIDE}
 ${empty}`
                   : args.kind === "expression"
-                  ? `只为已有分镜补/重写神态，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：先判断这一镜到底需不需要表情——大多数镜不需要，写「无表情，自然状态」即可，不要给每镜都安情绪；只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3+2-3项具体面部动作+1-2项身体语言+变化触发点），克制真实不夸张。结合这一镜的动作、字幕、声音、成片想象稿和前后镜判断表情点落在哪；旧分镜里每镜都写满表情的要收回来，该无表情的改无表情，抽象词落成具体动作。shotSize 只在强度4-5的情绪转折镜时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
+                  ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：先判断这一镜到底需不需要表情——大多数镜不需要，写「无表情，自然状态」即可，不要给每镜都安情绪；只在情绪转折/笑点/高潮处写具体表情（情绪+强度默认1-3+2-3项具体面部动作+1-2项身体语言+变化触发点），克制真实不夸张。结合这一镜的动作、字幕、声音、成片想象稿和前后镜判断表情点落在哪；旧分镜里每镜都写满表情的要收回来，该无表情的改无表情，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在强度4-5的情绪转折镜时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
 ${EXPRESSION_GUIDE}
 ${empty}`
                   : args.kind === "enhance"

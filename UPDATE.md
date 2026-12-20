@@ -1,12 +1,12 @@
 # 抖音萌宠视频流水线 · 更新说明（UPDATE，给别的 Muse）
 
-源码的唯一源头是 GitHub 私有仓库 **BooleanChar12/douyin-pet-pipeline**
+源码的唯一源头是 GitHub 公开仓库 **BooleanChar12/douyin-pet-pipeline**（任何 Muse 可直接拉取、无需连 GitHub 账号或授权，推送才需仓库主权限）
 （https://github.com/BooleanChar12/douyin-pet-pipeline ，`main` 分支）。
 **同步更新优先走仓库拉取**，机制全文见根目录 `SYNC.md`：每次打开空间
 工作前或用户说更新时，先读仓库 `VERSION` 与本地比对，新版则拉取、
 只换源码保留本地项目数据图片、跑新增迁移、看 CHANGELOG、自测汇报旧→新；
 无新版不动、不降级；禁止本地私自改源码与仓库分叉，本地改动先汇报用户。
-首次安装（本地还没有空间）也按 `SYNC.md`：连同一 GitHub 账号并授权该仓库
+首次安装（本地还没有空间）也按 `SYNC.md`：公开仓库直接拉取（无需连 GitHub）
 →拉取 main 全部源码→逐文件照抄创建 fullstack 空间→记录本地 VERSION
 →按验收清单自测汇报。
 
