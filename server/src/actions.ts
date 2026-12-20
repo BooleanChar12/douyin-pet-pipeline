@@ -91,17 +91,27 @@ function denoiseInstruction(denoise: number): string {
   return `STRICT REFERENCE LOCK: the reference images are the single source of truth — reproduce the exact same subject, scene and props as shown, never redesign, beautify or recolor anything. Denoise ${denoise.toFixed(2)} only controls composition: ${composition}; identity must not drift at all.`;
 }
 
+/* 真实手机拍摄风格基线（v1.3.0，全流水线统一）：所有生成的图片和
+   视频都追求真实世界里真人拿手机拍到的画面。服务端在每次资产生图
+   时无条件拼入，不依赖客户端传的 style；分镜图/封面/视频任务包在
+   客户端模板里带同一基线。镜头身份不变：萌宠自拍/三脚架/第三人称
+   手机跟拍，镜头后的人不入画、不提主人身份。 */
+const REAL_PHONE_BASELINE =
+  "REAL SMARTPHONE PHOTO BASELINE (applies to every generated image and video in this pipeline): the result must look like a real photo/video a person shot on a phone in the real world — phone main-camera perspective (natural near-far proportions, slight wide-angle edge perspective), only the light already in the scene (window daylight or real indoor practical light, directional with natural falloff, slight mixed color temperature, unfilled shadows, highlights not blown out), individual fur strands with natural flyaways, real eye reflections, true nose/paw-pad/fabric/material texture, lived-in clutter and traces of everyday use, mostly deep smartphone depth of field (background only slightly soft when close, no cinematic bokeh), slightly imperfect candid framing. No beauty filter or airbrushed smoothing, no studio lighting, no excessive cinematic color grade, no overdone HDR. Camera identity stays pet selfie / tripod / third-person phone follow shot; the person behind the phone never appears and no owner identity is mentioned.";
+const REAL_PHONE_NEGATIVE =
+  "3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, studio lighting, staged studio shoot, excessive cinematic color grading, overdone HDR, artificial AI-generated look, floating subject, floating objects, deformed paws, extra limbs";
+
 const ISOLATION: Record<string, { rule: string; negative: string }> = {
   "asset-character": {
-    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one pet character from front, side and back views side by side (a three-view reference sheet), full body in each view, identical identity/colors/accessories in all three views, on a clean plain light background. This character is a little person living a full human life; identity and anatomy follow the reference/story exactly. No scene, no furniture, no props beyond what the character itself wears, no other animals, no people. This image defines the character material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one real pet from front, side and back views side by side (a three-view reference sheet), full body in each view, identical identity/colors/accessories in all three views, on a clean plain light background lit by soft existing daylight (no studio backdrop gradient, no studio lighting). Each view must look like a real smartphone photo of a living animal — individual fur strands with natural flyaways, real eye reflections, true nose/paw texture, slight natural asymmetry — never a 3D model, plush toy, mascot render or illustration. This character is a little person living a full human life; identity and anatomy follow the reference/story exactly. No scene, no furniture, no props beyond what the character itself wears, no other animals, no people. This image defines the character material; it is NOT a story moment.",
     negative: "other animals, people, scene background, furniture, landscape, extra characters",
   },
   "asset-scene": {
-    rule: "ASSET IMAGE — EMPTY SCENE ONLY: show ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. It is a real human-life place at real scale, never a pet corner or miniature set. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the clean empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a real smartphone photo showing ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. It is a real lived-in human-life place at real scale, never a pet corner, miniature set, showroom or interior-design render: keep everyday clutter, scuffs, cables, worn edges and traces of use, lit only by the light already there. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the real empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
     negative: "cat, dog, pet, animal, kitten, puppy, people, person, character, mascot, creature, silhouette, face, eyes, paws, fur",
   },
   "asset-prop": {
-    rule: "ASSET IMAGE — PROP ONLY: show ONLY this single prop/object, the WHOLE object, centered, on a clean plain light background (product reference style), at its correct real-world form and scale as the story context requires (a vehicle is a full-size vehicle filling the frame, never a toy or miniature model unless the story explicitly says toy/model). No animal, no pet, no people, no scene, no furniture, no other objects. This image defines the prop material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — PROP ONLY: a real smartphone photo of ONLY this single prop/object, the WHOLE object, centered, on a plain real surface in existing natural light with a soft real shadow (not a glossy e-commerce studio shot), at its correct real-world form and scale as the story context requires (a vehicle is a full-size vehicle filling the frame, never a toy or miniature model unless the story explicitly says toy/model). Show true material texture, seams, wear and small imperfections — never a 3D render, plastic replica or product advertisement. No animal, no pet, no people, no scene, no furniture, no other objects. This image defines the prop material; it is NOT a story moment.",
     negative: "animal, pet, cat, dog, people, person, character, scene background, furniture, other objects, hands",
   },
 };
@@ -112,12 +122,12 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
   // 资产卡没有锁定特征描述：资产生图靠剧本+成片想象稿故事上下文判断这项
   // 资产在剧情里是什么。参考图识图描述（空间内带不了像素时的通道）
   // 只保留一份，不再叠加任何文字复述。
-  const parts: string[] = [iso.rule, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
+  const parts: string[] = [iso.rule, REAL_PHONE_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
   if (input.style.trim()) parts.push(`Style: ${input.style.trim()}`);
   if (input.prompt.trim()) parts.push(`Subject: ${input.prompt.trim()}`);
   if (input.storyContext?.trim()) {
     parts.push(
-      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule.",
+      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the real-smartphone-photo baseline (if it asks for cartoon/CGI/studio/plastic looks, render the closest real-photo version instead).",
       "FORM AND SCALE MUST MATCH THE STORY ROLE: a vehicle the pet rides in, waits for or boards is a REAL full-size vehicle, never a toy, model, miniature or replica — unless the story explicitly says it is a toy/model/miniature, in which case draw exactly that toy/model. Same logic everywhere: food is real food at a real portion (not a plastic replica), buildings/furniture/tools are the real things at real scale, unless the story explicitly says toy/model/miniature. Never shrink a real thing into a cute miniature version.",
       "If a reference-image description below defines this subject's identity, identity follows the reference; the story context then only clarifies role and setting, never overrides the reference.",
       `--- story context ---\n${input.storyContext.trim()}\n--- end of story context ---`,
@@ -132,7 +142,7 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
     if (bits.length > 1) parts.push(bits.join("; ") + ".");
   }
   if (input.references.length > 0) parts.push(denoiseInstruction(input.denoise));
-  const negatives = [input.negative.trim(), iso.negative, "text, watermark, logo"].filter(Boolean).join(", ");
+  const negatives = [input.negative.trim(), iso.negative, REAL_PHONE_NEGATIVE, "text, watermark, logo"].filter(Boolean).join(", ");
   parts.push(`Do NOT include: ${negatives}`);
   parts.push(VARIATIONS[variation] ?? VARIATIONS[0]!);
   parts.push("Single image, no text, no watermark, no logo, no border frame.");
@@ -178,7 +188,7 @@ async function generateOne(ctx: Ctx, input: GenerateInput, variation: number) {
    fxi-camera-moves（运动/速度/构图约束/结尾落点的四段式）。 */
 const CAMERA_GUIDE = `运镜设计（重要，不要只写「手机跟拍/推近」这种简写）：
 选运镜先看三件事：这镜讲什么（交代空间/跟随动作/读表情细节/揭示结果/情绪收尾）、主体怎么动（静止、原地小动作、位移及方向、朝向或远离镜头、起身趴下、高低差）、观众情绪（亲近、好奇、搞笑、治愈收尾）。按这三件事从下面选，不要轮着套模板：
-- 静止锁定：主体表演本身好看时用，机位不动、无漂移，靠主体动作和焦点变化（睡着、发呆、吃东西的治愈镜常用，别每镜都推）。
+- 静止锁定：主体表演本身好看时用，靠主体动作和焦点变化（睡着、发呆、吃东西的治愈镜常用，别每镜都推）。三脚架固定机位才真稳定；手持静止要带绑呼吸的轻微微漂移，不要写成云台锁死。
 - 缓推：渐渐关注、进入内心；快推/急推只用于突然发现或搞笑强调，整组最多一次。
 - 后拉：揭示处境、交代全貌、结尾放开喘息。
 - 横摇/纵摇：机位不动转头，跟随视线或揭示相邻空间/高度差；摇的方向要和主体视线或目标物方位一致。
@@ -188,9 +198,9 @@ const CAMERA_GUIDE = `运镜设计（重要，不要只写「手机跟拍/推近
 - 小弧线环绕：只用浅弧（约30–90度）换角度看清主体，禁止360度完整环绕（背面形象容易漂移）。
 - 移焦：焦点从前景道具转到主体（或反之），写明起止对象；道具入画、香味/声音先到时很好用。
 - 前景遮挡推过：镜头推过门框/家具边缘进入新空间，作换场景的自然过渡。
-- 手持呼吸感只是底色（抖动绑呼吸/脚步节奏、幅度小），不是主运镜，不要每镜都拿「轻微手持晃动」充数。镜头身份是萌宠自拍/三脚架固定机位/第三人称跟拍，不是主人拿手机拍它。
+- 真实手机手持感（重要）：运镜要像真人拿手机拍的——手持跟拍带绑呼吸/脚步的轻微微晃、小幅构图修正、跟随半拍延迟与重新对准主体的过程，推镜是人探身/往前走、拉镜是人后退，不要云台/滑轨/摇臂式的完美平滑；三脚架固定机位真稳定，自拍带手臂距离的轻微晃动。手持感是底色不是主运镜，不要每镜都拿「轻微手持晃动」充数，也不要晃到看不清主体。镜头身份是萌宠自拍/三脚架固定机位/第三人称手机跟拍，镜头后的人不入画、不提主人身份。
 写法：shotSize 只写景别+机位角度+起始构图（如「竖屏中近景，低机位接近宠物眼睛高度，主体在画面下半、餐碗在右下」）；camera 用一句话写满六要素：主运动与方向速度（缓/平稳/快，带缓起或缓停）+机位高度角度+景别起止变化（从什么景别到什么景别）+焦点（跟焦对象或移焦起止）+与主体动作的对位（同步跟随/主体先动镜头延迟半拍/主体靠近而镜头不动）+结尾构图落点（停在什么画面上、什么保持不动）。好例：「低机位贴地缓推、缓停收尾，从中景推到近景，焦点锁在鼻尖，主体嗅动时镜头延迟半拍跟上，最后停在脸部占画面大半、餐碗在右下虚化。」坏例：「手机跟拍，推近。」（没速度没角度没落点，生成模型只能猜）
-硬规则：一镜一个主运动，复合最多两个且必须由同一主体动作串起（如随起身升起）；相邻镜不要重复同一运镜和句式，一组内景别有收有放；景别按这一镜要看什么定：动作和空间重要就中景或全景把身体动作看全，表情和表演重要就近景或面部特写看清脸、运镜落点停在脸上，不按神态强度设门槛；背面镜不能承担需要看脸的表演。运镜与时长匹配：分镜以5秒、10秒左右的长镜为主、可更长甚至一镜到底，运镜要设计成能撑满整镜的一个完整运动弧线（缓起、跟随主体动作推进、缓停落在构图上），不要前2秒动完后面僵住不动；一镜到底要写清整段镜头路径怎么随主体移动/转场、哪里停顿哪里推近；不写相机参数（毫米/光圈/ISO），写可观测结果（主体占比、背景虚化、视差）；避开模型易翻车项：360环绕、推+摇+环绕三连、穿门穿越、跨轴线跳位、要求画出参考图里没见过的背面；机位高度按主体身高和叙事选（自拍感接近它的眼睛高度，第三人称可平视或俯仰），搞笑点可用急推或甩镜作标点，治愈收尾用缓拉或静止定格。`;
+硬规则：一镜一个主运动，复合最多两个且必须由同一主体动作串起（如随起身升起）；运镜与动作匹配——快速动作配静态机位不成立（主体会冲出画面），大动作配过快运镜会损细节，快速动作时运镜放稳、景别放宽保住主体和细节；相邻镜不要重复同一运镜和句式，一组内景别有收有放；景别按这一镜要看什么定：动作和空间重要就中景或全景把身体动作看全，表情和表演重要就近景或面部特写看清脸、运镜落点停在脸上，不按神态强度设门槛；背面镜不能承担需要看脸的表演。运镜与时长匹配：分镜以5秒、10秒左右的长镜为主、可更长甚至一镜到底，运镜要设计成能撑满整镜的一个完整运动弧线（缓起、跟随主体动作推进、缓停落在构图上），不要前2秒动完后面僵住不动；一镜到底要写清整段镜头路径怎么随主体移动/转场、哪里停顿哪里推近；不写相机参数（毫米/光圈/ISO），写可观测结果（主体占比、背景虚化、视差）；避开模型易翻车项：360环绕、推+摇+环绕三连、穿门穿越、跨轴线跳位、要求画出参考图里没见过的背面、无人机航拍、滑轨式完美平滑、电影式浅景深大虚化；机位高度按主体身高和叙事选（自拍感接近它的眼睛高度，第三人称可平视或俯仰），搞笑点可用急推或甩镜作标点，治愈收尾用缓拉或静止定格。`;
 
 /* 全局核心人设（用户定）：萌宠就是一个小小的人，完整的人类生活与情感，
    自己就是主人、独立自主，尽量不出现主人身份。全流水线全部按此。 */
@@ -213,9 +223,14 @@ const VISION_GUIDE = `成片想象稿（先想象后制作，重要）：不要�
 - 开头先一句总观感+总时长（如「一条约25秒的治愈日常，早上赖床闹脾气，出门后越逛越开心，结尾瘫在沙发上收尾」）。总时长由内容定，Muse 一次最多生成30秒视频，30秒内尽量一口气生成完，不要为了凑时长拉长、也不要把内容压碎。
 - 然后按时间段从头到尾写画面流（0-10秒…、10-20秒…这样的大段，不要切成3秒小段）：每段看到什么画面、萌宠在做什么连续动作、镜头怎么走（静止/缓推/跟拍/一镜到底顺过去）、节奏是舒缓还是紧凑、哪里停顿留白、情绪和表情是什么状态、肢体动作怎么演（按真人表演写，该夸张就夸张、该平静就平静）、叫声或台词歌词、字幕落点。
 - 结尾写清最后停在什么画面、观众看完什么感觉。
+- 全程按真实手机拍摄想象（重要）：画面是真人拿手机在真实生活里跟拍到的——场景现有光源（窗边自然光/室内真实灯光，有明暗衰减）、真实毛发与材质、环境杂物与生活痕迹、手机主摄透视与深景深、手持微晃与构图修正、快速动作的真实运动模糊。不要想象成动画、CG 渲染、影棚棚拍或电影调色大片；想象稿里不要出现动画风/卡通风格/3D渲染/影棚布光/电影调色这类说法。
 想象稿是后面一切的依据：分镜时长、切镜点、表演、运镜都从它来，不许分镜和想象稿各说一套。`;
 
-const SHOT_TIMING_GUIDE = `分镜时长（重要，按剧本内容定，不要拆碎镜）：Muse 一口气最多能生成30秒视频，分镜就按这个能力拆——优先5秒、10秒左右一个分镜，可以更长（12秒、15秒、20秒），内容连贯时甚至一镜到底（一镜20-30秒）。禁止默认拆成一堆2-3秒的碎镜：每镜至少5秒，单镜最长30秒。一个分镜可以包含一串连续动作和表情变化（如走过去→停下闻→抬头反应），在 action 里按先后写清这串动作，不要一个小动作就切一镜。切镜只发生在真需要的时候：换场景、换景别看细节、时间跳跃、笑点需要切近景；同一场景同一串动作能一镜走完就一镜走完。总时长由内容定：简单治愈日常15-25秒、剧情完整约30秒，内容实在长才超过30秒（视频分组单组最长30秒，能一口气生成就不切碎）。30秒的视频通常只有3-5镜，甚至1镜。duration 填整数秒（5/8/10/12/15/20/30这类），group 按累计时长分组、每组不超过30秒（总时长≤30秒就只有1组）。`;
+const SHOT_TIMING_GUIDE = `分镜时长（重要，按剧本内容定，不要拆碎镜）：Muse 一口气最多能生成30秒视频，分镜就按这个能力拆——优先5秒、10秒左右一个分镜，可以更长（12秒、15秒、20秒），内容连贯时甚至一镜到底（一镜20-30秒）。禁止默认拆成一堆2-3秒的碎镜：每镜至少5秒，单镜最长30秒。一个分镜可以包含一串连续动作和表情变化（如走过去→停下闻→抬头反应），在 action 里按先后写清这串动作，不要一个小动作就切一镜。切镜只发生在真需要的时候：换场景、换景别看细节、时间跳跃、笑点需要切近景；同一场景同一串动作能一镜走完就一镜走完。总时长由内容定：简单治愈日常15-25秒、剧情完整约30秒，内容实在长才超过30秒（视频分组单组最长30秒）。时长要匹配动作量（Muse Video 2 写法）：约10秒是提示词遵循最佳区间，动作多的内容优先拆成约10秒一镜/一组，长镜（15秒以上）只适合单一连续动作，不要把三四段不同动作塞进一个长镜；20秒以上的组模型可能自行加跳切，单一连续动作一镜到底时任务包会明说 one continuous shot, no cuts。30秒的视频通常只有3-5镜，甚至1镜。duration 填整数秒（5/8/10/12/15/20/30这类），group 按累计时长分组、每组不超过30秒（总时长≤30秒就只有1组）。`;
+
+/* 真实手机拍摄（v1.3.0）：想象稿/分镜/运镜/资产增强都按真实世界
+   手机实拍写，与客户端分镜图/封面/视频任务包模板同一基线。 */
+const REAL_PHONE_GUIDE = "真实手机拍摄基线（硬规则）：生成的图片和视频统一追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温），真实毛发一根根分明、真实材质纹理与生活痕迹、环境真实杂物，手机主摄透视与深景深为主，视频带手持微晃、构图修正、真实运动模糊与毛发动态，不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。禁止把画面写成动画/卡通/插画/3D渲染/CGI/建模/影棚棚拍/塑料玩偶感；分镜字段（动作/定格瞬间/景别/运镜/场景/衔接）和想象稿里不要出现动画风、卡通风格、3D渲染、CGI、影棚布光、棚拍、电影调色、塑料感、玩偶感、过度磨皮、美颜滤镜这类风格说法（剧情里出现动画片/卡通图案/玩偶道具本身可以，但不要当画面风格），视频步一致性自检会拦截这类词。";
 
 const PET_PERSONA = "核心人设（硬规则）：萌宠就是一个小小的人——人会做什么、能做什么，它就能做什么。它有完整的人类生活、职业、社交、情绪、表情和动作：自己起床、做饭、出门、上班、旅行、交朋友、谈恋爱、吵架、做决定，喜怒哀乐全都有，正常该是什么就是什么，不按宠物习性给它设限。以创作最高质量的自媒体内容为第一目的，主题、剧本、成片想象、分镜、神态、动作、台词、字幕和所有提示词都按这个来。它自己就是主人、独立自主过自己的生活，尽量不出现主人身份：不要主人出镜、不要主人视角叙事、不要等主人回家/主人喂食/主人逗它/被主人抱这类桥段，台词和字幕里也不要提主人。镜头是萌宠自拍、三脚架固定机位或第三人称跟拍，不是主人拿手机拍它。";
 
@@ -766,8 +781,8 @@ export const Actions = {
         args.refType.includes("角色")
           ? "注意：这是一张三视图合图，同一只萌宠的正面、侧面、背面多个角度画在同一张图里，是同一只、不要当成多只。综合所有角度逐项写清这一只萌宠的：物种/品种/年龄感/体型、毛色花纹与分布（结合正/侧/背确认花纹在全身的位置）、眼睛颜色的准确色调与瞳孔图案、耳朵尾巴爪子的形状颜色、标志性毛发或斑纹位置、身上佩戴的衣物配饰的款式颜色、其他可识别特征。颜色写准确色调词，不要把浅色写深、不要把一种颜色写成另一种，并注明 do not change these colors"
           : args.refType === "场景参考"
-            ? "逐项写清：地点、空间布局、家具与关键物件的位置、地面材质、光线方向与色温、氛围"
-            : "逐项写清：画风、线条、配色、质感和构图方式，以及道具的形状、颜色、材质";
+            ? "逐项写清：地点、空间布局、家具与关键物件的位置、地面材质、真实生活杂物与使用痕迹、现有光源的方向与色温、氛围；这是真实生活空间的手机照片，不要写成室内设计效果图"
+            : "逐项写清：道具的形状、颜色、真实材质纹理与磨损痕迹、尺度感；这是真实物品的手机照片，不要写画风/线条/插画式描述";
       const result = await ctx.inference.complete(
         `这是一张生图参考图（${args.refType || "参考"}），后续生成必须严格照它复刻、不得擅自改动任何特征。请用英文写一段可直接拼进生图提示词的锁定描述，${focus}。颜色必须写准确色调词，不要把浅色写深、不要擅自改变任何颜色。只写画面内容本身，不要评价，不要提及「参考图」三个字。控制在 140 个英文词以内。`,
         {
@@ -794,7 +809,7 @@ export const Actions = {
   }),
 
   runGenerate: defineAction({
-    description: "真实生成两张候选图（部分成功保留成功图）。资产图（角色三视图/空场景/道具）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
+    description: "真实生成两张候选图（部分成功保留成功图）。全部生成图统一真实手机拍摄风格（真实世界实拍、场景现有光源、真实毛发与材质、手机透视与深景深，不过度磨皮美颜、不用影棚布光，负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/影棚棚拍/过度电影调色/HDR过度/AI感/漂浮/畸形爪子）。资产图（角色三视图真实宠物照片质感非建模图/空场景真实生活空间照片/道具真实物品照片，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
     request: generateInput,
     response: z.object({
       slots: z.array(slotOut),
@@ -1002,7 +1017,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。画面风格统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
     request: z.object({
       kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1046,27 +1061,29 @@ script 填一段完整的故事，约150-300字，一段话写完（不要分段
 不要写场次、时间段、镜头景别运镜、字幕文案、叫声提示这些详细字段——那些是下一步分镜拆解的事，这一步只讲故事。例外：上下文内容方向是唱歌对口型/开口说话吐槽时，故事里要把关键歌词/台词写出来（唱什么、说什么、情绪怎么变），这是这个方向的灵魂。唱歌方向按主题里定的那首歌写（歌名歌手不要换、不要编造榜单名次），写清唱哪一段、为什么这首歌适合它唱；吐槽方向对象任意——时事热点、事物现象、生活里的一切都可以吐槽，不限定主人（也尽量别写主人）。即使上下文里有旧版的详细剧本，也不要照它的格式写，只写一段话故事。
 故事要能拍成 9:16 竖屏萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，职业、社交、情绪、表情和动作都按完整人类生活写，正常该是什么就是什么；多只萌宠时写清谁在做什么、不混淆。scenes 填空数组。${empty}`
             : args.kind === "vision"
-              ? `只写成片想象稿，不拆分镜：基于剧本，先想象这条视频做好后的样子、从头到尾看一遍，把想象写进 vision 字段。shots/scenes 填空数组。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n萌宠就是一个小小的人：想象稿按完整人类生活和情感写，每段的表情和肢体表演正常给足，该夸张就夸张、该平静就平静。${empty}`
+              ? `只写成片想象稿，不拆分镜：基于剧本，先想象这条视频做好后的样子、从头到尾看一遍，把想象写进 vision 字段。shots/scenes 填空数组。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${REAL_PHONE_GUIDE}\n萌宠就是一个小小的人：想象稿按完整人类生活和情感写，每段的表情和肢体表演正常给足，该夸张就夸张、该平静就平静。${empty}`
               : args.kind === "scene"
               ? `只重写用户指定的这一场，scenes 只填一场（title/action/dialogue/emotion），与前后场衔接。${empty}`
               : args.kind === "storyboard"
-                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表演、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕短句（每句不超过12字；长镜可以一句字幕对应其中一个落点，没有合适字幕填空），meow 写这一镜的声音：默认无人声无旁白、只写宠物叫声或环境声（没有填空）；但上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期配音+对口型：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 写嘴巴开合对口型，expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）；注明后期配音，不要用宠物叫声代替台词歌词。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}
+                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表演、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕短句（每句不超过12字；长镜可以一句字幕对应其中一个落点，没有合适字幕填空），meow 写这一镜的声音：默认无人声无旁白、只写宠物叫声或环境声（没有填空）；但上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期配音+对口型：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 写嘴巴开合对口型，expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）；注明后期配音，不要用宠物叫声代替台词歌词。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}\n${REAL_PHONE_GUIDE}
 ${empty}`
                 : args.kind === "shot"
                   ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作，freezeMoment 写定格瞬间一句话只落一个场景），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，按剧情演）。
 ${EXPRESSION_GUIDE}
 ${CAMERA_GUIDE}
+${REAL_PHONE_GUIDE}
 ${empty}`
                   : args.kind === "camera"
                   ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；其余字段（duration/expression/action/freezeMoment/scene/continuity/subtitle/meow/group）原样抄回，不要增删镜、不要改动作。景别配合表演：动作和空间重要就中景/全景看清身体动作，表情和表演重要就近景或面部特写看清脸、camera 落点停在脸上，按内容选、不按强度设门槛。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、表情重要的镜近景或面部特写、急推/甩镜整组最多一次。
 ${CAMERA_GUIDE}
+${REAL_PHONE_GUIDE}
 ${empty}`
                   : args.kind === "expression"
                   ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：萌宠就是一个小小的人，像给真人演员写表演一样逐镜按剧情写（情绪+强度+具体面部动作+身体语言+变化触发点），该开心大笑、震惊、落泪、生气就照实写，该平静就写平静，不预设大多数镜无表情、不限制强表情次数和强度。结合这一镜的动作、字幕、声音、成片想象稿和前后镜判断情绪怎么走，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在表情表演重要、需要看清脸时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
 ${EXPRESSION_GUIDE}
 ${empty}`
                   : args.kind === "enhance"
-                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定与干净分离不让步。${empty}`
+                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定、干净分离与真实手机拍摄基线不让步：增强片段必须保持真实手机照片质感（现有光源、真实毛发/材质、生活痕迹、手机透视与深景深），用户要求动画/卡通/CGI/影棚/塑料玩偶感时改写成最接近的真实照片版本，不要把这类词写进片段。${empty}`
                   : args.kind === "extract"
                   ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
                   : `生成抖音发布包：title 标题（一句话带萌宠和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短）。萌宠就是一个小小的人，文案按它的完整人类生活和情绪写，看点正常放大，不把它写成被饲养的宠物。${empty}`;
