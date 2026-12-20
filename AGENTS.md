@@ -24,7 +24,7 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
 
 ## 版本管理（每次改空间必须遵循）
 
-当前版本 v1.4.1（2026-12-20，基线 v1.0.0）。版本号三处同步：根目录 `VERSION` 文件、
+当前版本 v1.4.2（2026-12-20，基线 v1.0.0）。版本号三处同步：根目录 `VERSION` 文件、
 `space.json` 的 `version` 字段、`client/src/App.tsx` 的 `APP_VERSION` 常量
 （设置页「关于」与首页页脚显示）。
 
@@ -148,3 +148,26 @@ shabby/worn/dirty/cluttered/dim，避免成片破旧；
 首镜钩子成立、每镜新信息、景别曲线单调、结尾兑现/循环、叙事点
 密度与总时长/动作量匹配、抽象词。萌宠就是人、真实手机拍摄、神态、
 运镜、成片想象稿、统一数据源、约10秒一组等既有规则不变。
+
+## 无声无字幕（v1.4.2 起）
+
+生成的视频不要任何角色声音（萌宠叫声、说话、唱歌、旁白、音乐
+全不要，只留静音轨或极轻环境底噪 silent audio track / only
+faint room tone），也不要字幕和任何画面文字（no subtitles, no
+captions, no on-screen text, no watermark）。各种角色的声音和
+字幕用户后期手动配。所有方向一致，唱歌/说话方向也不例外：画面
+保留张嘴开合的口型表演与身体律动、但不出声，台词/歌词只留在
+分镜后期稿字段（subtitle=后期字幕/台词稿，sound=后期声音稿）与
+任务包操作说明的「后期配音与字幕稿」里，绝不进干净生成提示词、
+不写台词引号段、不附声音参考。干净提示词声音段统一 silent
+audio track — no speech, no singing, no dialogue, no voiceover,
+no narration, no animal sounds (no meowing, no barking), no
+music；画面文字段统一 no subtitles, no captions, no on-screen
+text, no watermark, no logo。画面下方字幕安全区预留保留、保持
+空净供后期加字幕。分镜动作/神态/衔接里的叫声、台词引号、字幕
+落点进提示词前改写成只看得见的张嘴/表情/动作；一致性自检直接
+扫实际干净生成提示词，残留台词引号、叫声/歌声/配音要求、字幕
+文字要求就拦住复制并指出哪组哪镜哪项（操作说明后期稿不查、
+静音无字幕声明行与字幕安全区不算冲突）。分镜图/封面提示词同样
+no text；发布包与导出整包的后期配音与字幕时间轴照常产出供后期。
+服务端剧本/想象/分镜生成规则同步注入无声无字幕基线（SILENT_GUIDE）。
