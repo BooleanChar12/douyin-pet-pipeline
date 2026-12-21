@@ -353,13 +353,42 @@ const DRAMA_GUIDE = `职业对白短剧档（硬规则，覆盖上文经典档�
 - 分镜节奏：允许2–4秒对白镜、反应镜、插入镜（洒落、接物、招牌、建筑低角度、扔垃圾、金额特效），镜头类型 shotType 填 对白/反应/插入/动作/交代，切点落在台词转折与表情反应；动作/交代镜可5–10秒。视频分组仍约10秒遵循最佳、单组≤30秒，组内可含多个短镜。每镜填 speaker 说话人、dialogueChannel 声音位置（画内/画外/电话/系统提示/无）、continuityState 连续性账本（关键道具在谁手里/位置/状态、污渍破损是否保留、手机餐盒等颜色款式、金额数字，写成「道具=持有者/状态；金额=数字」）。复杂动作（骑车穿人流、跳柜台、爬楼滑扶手、进食）拆成可生成的动作段，不在一镜塞满。
 - 声音：生成视频仍无声无字幕供后期配音。台词只进对白表与分镜 subtitle/speaker 字段，action/expression 只写看得见的张嘴口型、反应与动作，不写台词引号、不写出声；画外/电话/系统提示的镜画面给听者反应或手部，不露说话人的脸。meow 写后期声音稿：多角色配音提示+环境声/拟音（如「后期配音：顾客画外音；环境声：楼道脚步、餐馆嘈杂」）。`;
 
-/* 单人生活档（v1.6.0）：中间档——明亮精致生活实拍+横屏长片+生活
-   对白+短镜插入。复用职业档对白表/账本/连续性/短镜基础设施，
-   换掉风格与剧本规则；经典/职业档规则不变。 */
+/* 单人生活档结构引擎库（v1.6.1，15种）：没有固定骨架，每集先定引擎。
+   原 v1.6.0 固定链只是其中「小欲望仪式」一种。客户端 App.tsx 有同一份
+   SOLO_ENGINES 常量，两边必须一致（改这里同步改客户端）。 */
+const SOLO_ENGINES = [
+  { id: "small-desire", name: "小欲望仪式", fit: "想吃/想做一件事并认真兑现", rhythm: "触发→欲望→过程→仪式兑现，节拍可删减重排；只是选项之一，禁止每集默认套用、禁止默认出门采购回家吃饭" },
+  { id: "day-collage", name: "一天碎片拼贴", fit: "平凡一天的多个小片段", rhythm: "时间跳跃蒙太奇，片段硬切/声音桥相连，不求完整因果链" },
+  { id: "reverse-result", name: "结果前置倒叙", fit: "结局本身有反差/悬念", rhythm: "先给结局或最惨最得意一帧，再倒回讲怎么走到这，结尾回扣首帧" },
+  { id: "first-challenge", name: "第一次挑战", fit: "第一次做某件事", rhythm: "紧张抗拒→出糗→摸到门道→小胜利，成长感推进" },
+  { id: "misunderstanding", name: "误会小插曲", fit: "把一句话/物件/声音理解错", rhythm: "误会发酵→越描越偏→真相揭晓→自嘲收尾" },
+  { id: "outing-adventure", name: "探店/出门小冒险", fit: "去一个没去过的地方", rhythm: "路上见闻+现场小意外，靠场景变化推进，不必回家兑现" },
+  { id: "home-makeover", name: "宅家改造整理", fit: "整理/改造家里一个角落", rhythm: "前后对照，过程快剪+细节特写，结尾展示新样子" },
+  { id: "weather-season", name: "天气季节限定", fit: "只在某种天气/季节成立的事", rhythm: "环境是主角之一，情绪落点随天气变；季节钩子不是每集必备" },
+  { id: "phone-message", name: "电话/消息驱动", fit: "一通电话/一条消息改变原计划", rhythm: "信息分段揭晓，听的反应与执行/反转交替" },
+  { id: "checklist-quest", name: "清单任务", fit: "限时凑齐几样东西/完成几项", rhythm: "数字进度推进，最后一项往往出岔子，凑齐或将错就错收尾" },
+  { id: "memory-flashback", name: "回忆闪回对照", fit: "同一物件/地点勾起以前", rhythm: "现在与过去双时间线交替，结尾两条线合流" },
+  { id: "flop-recovery", name: "翻车补救", fit: "一开始就搞砸了", rhythm: "补救过程即看点，将错就错出一个新结果" },
+  { id: "stranger-kindness", name: "偶遇陌生人善意", fit: "路人/店员一句好意或顺手帮忙", rhythm: "对方只出声/手部入画，温暖克制，主角反应收尾" },
+  { id: "learn-skill", name: "学一个小技能", fit: "学一个具体小本事", rhythm: "笨拙练习→突然开窍→完整展示一次" },
+  { id: "self-celebration", name: "给自己办小仪式/庆祝", fit: "没什么大理由也想庆祝一下", rhythm: "仪式感拉满与规模很小形成反差，情绪自给自足" },
+] as const;
+const soloEngineOf = (id: string) => SOLO_ENGINES.find((e) => e.id === id);
+const soloEngineLibraryText = SOLO_ENGINES.map((e) => `${e.name}（id=${e.id}；适用：${e.fit}；节奏：${e.rhythm}）`).join("；");
+const SOLO_VARIABLES = "变量维度（每集至少变2项，生成时明确选定并落到剧本/想象稿）：开场方式（结果前置/声音先行/特写物件/对镜头一句话/环境空镜）、结尾方式（循环呼应/留白情绪/小反转/互动提问/下集钩子——下集钩子只是选项不是必备）、叙事视角（碎碎念/纯观察少台词/电话消息驱动）、场景数与节奏（单场景深挖/多场景跳跃）、笑点来源（翻车/误会/自嘲/意外物件/数字清单）。";
+const SOLO_ANTI_CLICHE = "反套路硬规则：禁止默认「采购→回家→吃饭→洗碗/小代价」链，禁止每集季节钩子，禁止小代价必出现，禁止默认出门采购回家吃饭；每集必须有一个具体怪癖/意外物件/专属细节（只属于这一集、换个主角就不成立的那种），台词避免通用治愈腔（不写放之四海皆准的暖心金句，写它此刻具体在想什么）；结构节拍可删减、重排、跳跃，不要求凑齐任何一套节拍。";
+
+/* 单人生活档（v1.6.0 起、v1.6.1 结构引擎库）：中间档——明亮精致生活
+   实拍+横屏长片+生活对白+短镜插入。复用职业档对白表/账本/连续性/短镜
+   基础设施，换掉风格与剧本规则；经典/职业档规则不变。 */
 const SOLO_GUIDE = `单人生活档（硬规则，覆盖上文经典档冲突处）：
 - 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、想象稿分段、分镜总时长都按这个格式，不要写死9:16/30秒，也不要用30秒上限话术。想象稿按目标时长分段写画面流。
-- 剧本骨架（生活欲望链，不是冲突链）：日常触发（天气/季节/刷到好吃的/家里缺什么）→小欲望（想吃想买想做一件事）→出门/采购过程（路上、超市/市场/小店，试吃、比价、店员画外音）→回家仪式（认真做、摆盘、四锅同上这类仪式感）→小代价笑点（撑到洗四倍碗、收拾残局、钱包瘪了）→情绪收尾带下集钩子（季节情绪落点+下一集想做什么）。不强制核心冲突、不强制2-3个递进升级、不套钩子类型库；开头用日常触发+小欲望的画面抓人即可，治愈陪伴感优先于反转。单主角一个人过日子，不写双宠对手戏、不写闺蜜分工。
-- 对白：以自言自语、对镜头碎碎念、电话、店员/路人画外音为主。剧本步同时产出对白表（dialogueLines：speaker、line、channel 画内/画外/电话/系统提示、seconds、lipSync、reaction 可空——碎碎念没有对方就填空字符串）和道具账本（setupPayoffs：setup 关键道具/食物来源、payoff 去向/兑现、timing 时机、ledger 状态，如食材买了多少最后吃完没有、代价落在哪）。台词短、生活话、带季节和食物的具体感。
+- 没有固定剧本骨架（v1.6.1 重要）：每集先定结构引擎——从15种引擎库选1个主引擎+至多1个副引擎，按所选引擎的节奏组织。原「日常触发→小欲望→出门采购→回家仪式→小代价笑点→情绪收尾带下集钩子」只是引擎库中的「小欲望仪式」一种，明确只是选项之一，禁止每集默认套用、禁止默认出门采购回家吃饭。引擎库：${soloEngineLibraryText}。
+- 选引擎规则：用户/灵感卡已定引擎就按定的写；未定时 AI 按主题选最贴合的主引擎+至多1个副引擎，不得硬套「小欲望仪式」，并把主/副引擎 id 填回 soloPrimaryEngine/soloSecondaryEngine（灵感卡填 soloEngine/soloEngineSecondary）。同一批灵感卡结构引擎互不重复。上下文给了其他项目最近已用引擎时避重（最近用过的降权/避开）；没给历史就不要编造历史。同一项目重新生成剧本且未锁定引擎时必须换主引擎（任务说明会给出抽定的新引擎或要求换一个）。
+- ${SOLO_VARIABLES}
+- ${SOLO_ANTI_CLICHE}
+- 不强制核心冲突、不强制2-3个递进升级、不套钩子类型库；开头按所选引擎的开场方式抓人，陪伴感与新鲜感并重。单主角一个人过日子，不写双宠对手戏、不写闺蜜分工。
+- 对白：以自言自语、对镜头碎碎念、电话、店员/路人画外音为主。剧本步同时产出对白表（dialogueLines：speaker、line、channel 画内/画外/电话/系统提示、seconds、lipSync、reaction 可空——碎碎念没有对方就填空字符串）和道具账本（setupPayoffs：setup 关键道具/食物来源、payoff 去向/兑现、timing 时机、ledger 状态）。台词短、生活话、具体，不写通用治愈腔。
 - 成片风格：真实生活实拍但精致——明亮干净、自然光/场景现有光充足、主体清晰居中可读、背景适度柔化、轻微手持感、真实毛发材质、食物与道具特写有质感（蒸汽/油光/纹理）。不要写业余抓拍词：不要随手拍不完美、不要主体贴边、不要自动对焦寻找、不要曝光呼吸、不要深景深禁令式说法。公共场所允许背景路人远景虚化路过不互动，店员只出声不抢镜；负向只防无关近景人物。招牌/包装等剧情文字照资产、不可镜像乱码，只禁无关文字/字幕/水印。
 - 表情强度分布（题材分布，不是克制规则）：大半镜1–2档微表情（淡淡开心、专注、满足、嫌弃地皱鼻子这类具体小动作），高潮/兑现镜3档，5档只留真笑点一处左右。神态字段结构不变（情绪+强度+面部+身体+变化），只是强度按这个分布选。
 - 换装连续性：每镜 continuityState 含穿搭状态（写「穿搭=雨衣/家居服/浴帽/出门装」）+标志色配饰（贯穿全片不变，如黄帽子/绿发夹）+关键道具食物状态；换装必须有交代（回家换家居服、洗澡戴浴帽），相邻镜穿搭无故跳变是穿帮。
@@ -1183,7 +1212,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0（16:9约90秒、生活欲望链剧本、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解→分镜图→生成视频→发布包。",
     request: z.object({
       kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1192,9 +1221,18 @@ export const Actions = {
       formatProfile: z.enum(["classic", "dialogue-drama", "solo-life"]).optional(),
       aspectRatio: z.enum(["9:16", "16:9"]).optional(),
       targetDuration: z.number().int().min(10).max(300).optional(),
+      // 单人生活档结构引擎（v1.6.1）：已定/抽定的主副引擎、是否锁定、
+      // 是否重新生成、其他项目最近已用引擎（避重，没有历史传空）。
+      soloEnginePrimary: z.string().max(40).optional(),
+      soloEngineSecondary: z.string().max(40).optional(),
+      soloEngineLocked: z.boolean().optional(),
+      soloRegenerate: z.boolean().optional(),
+      avoidEngines: z.array(z.string().max(40)).max(15).optional(),
     }),
     response: z.object({
-      options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string() })),
+      options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
+      soloPrimaryEngine: z.string(),
+      soloSecondaryEngine: z.string(),
       script: z.string(),
       vision: z.string(),
       scenes: z.array(
@@ -1227,7 +1265,7 @@ export const Actions = {
       const aspect = args.aspectRatio ?? (drama || solo ? "16:9" : "9:16");
       const target = args.targetDuration ?? (drama || solo ? 90 : 30);
       const empty =
-        "其余字段填空字符串（vision 只在想象稿/拆分镜任务里填）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
+        "其余字段填空字符串（vision 只在想象稿/拆分镜任务里填；soloPrimaryEngine/soloSecondaryEngine 与 options 的 soloEngine/soloEngineSecondary 只在单人生活档选题/剧本任务填引擎 id、其余填空字符串）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
       const task =
         args.kind === "topic"
           ? `生成 4 个不同的选题角度，每个填 options 一项：topic 选题、hook 开头钩子（前3秒抓人，从钩子类型库选：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，写成具体画面、禁止打招呼式铺垫）、script 一句话剧情梗概（只是方向，不是剧本；一句话说清「承诺+兑现」，陌生人听一遍能复述，一条只讲一个核心冲突/反转）。萌宠就是一个小小的人，按完整人类生活、职业、社交和情感想角度，角度要彼此明显不同，以内容质量和看点为先。\n${SCRIPT_GUIDE}${empty}`
@@ -1264,22 +1302,34 @@ ${empty}`
                   : args.kind === "extract"
                   ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
                   : `生成抖音发布包：title 标题（一句话带萌宠和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短，悬念标题：只给一半信息、逼人点进来，配故事里情绪最强的一帧做封面；不要把兑现/结局写在封面上剧透）。title 同理带钩子悬念但不剧透兑现，pinned 置顶评论抛能站队的具体互动问题（与剧本互动结尾呼应，没有就新抛一个）。萌宠就是一个小小的人，文案按它的完整人类生活和情绪写，看点正常放大，不把它写成被饲养的宠物。${empty}`;
+      const soloEngineNote = (() => {
+        if (!solo) return "";
+        const prim = soloEngineOf(args.soloEnginePrimary ?? "");
+        const sec = soloEngineOf(args.soloEngineSecondary ?? "");
+        const avoid = (args.avoidEngines ?? []).filter((id) => soloEngineOf(id));
+        const lines: string[] = [];
+        if (prim) lines.push(`本集已定结构引擎：主引擎「${prim.name}」（id=${prim.id}；适用：${prim.fit}；节奏：${prim.rhythm}）${sec && sec.id !== prim.id ? `，副引擎「${sec.name}」（id=${sec.id}）只做点缀不抢主线` : "，无副引擎"}。严格按这个引擎写，soloPrimaryEngine 填「${prim.id}」、soloSecondaryEngine 填「${sec && sec.id !== prim.id ? sec.id : ""}」，不要换引擎、不要套其他引擎的固定链。`);
+        else lines.push("本集引擎未定：先按主题从引擎库选1个最贴合的主引擎+至多1个副引擎（不得硬套「小欲望仪式」，除非主题真的就是想吃想做一件事认真兑现），再按所选引擎写；把主/副引擎 id 填回 soloPrimaryEngine/soloSecondaryEngine（副引擎没有填空字符串）。选题任务每个角度各选引擎、角度之间引擎互不重复，填进该角度的 soloEngine/soloEngineSecondary。");
+        if (args.soloRegenerate && !args.soloEngineLocked) lines.push("这是同一项目重新生成剧本且引擎未锁定：主引擎必须与上一版不同（已定新引擎时按新引擎写；未定时避开上下文里上一版的引擎另选一个）。");
+        if (avoid.length > 0) lines.push(`其他单人生活档项目最近已用引擎（避重，越靠前越近、越要避开/降权）：${avoid.map((id) => soloEngineOf(id)!.name).join("、")}。`);
+        return `\n${lines.join("\n")}`;
+      })();
       const soloAddendum = !solo ? "" : `
-${SOLO_GUIDE}
+${SOLO_GUIDE}${soloEngineNote}
 本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
-        ? `剧本任务按单人生活档执行：script 写约400-700字一段话完整故事（日常触发→小欲望→出门/采购→回家仪式→小代价笑点→情绪收尾带下集钩子），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，自言自语/碎碎念/电话/店员路人画外音为主，reaction 可空，预估秒数合计接近${target}秒的对白量、留出动作插入时间），setupPayoffs 填3-6条道具账本（关键道具/食物来源与去向）；关键台词在故事里带出，对白表是台词唯一完整版。不强制核心冲突/递进升级/钩子类型库。`
+        ? `剧本任务按单人生活档执行：先定结构引擎（见上），script 写约400-700字一段话完整故事、按所选引擎节奏写顺（节拍可删减重排跳跃，不凑固定链），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，自言自语/碎碎念/电话/店员路人画外音为主，reaction 可空，预估秒数合计接近${target}秒的对白量、留出动作插入时间），setupPayoffs 填3-6条道具账本（关键道具/食物来源与去向）；关键台词在故事里带出，对白表是台词唯一完整版。不强制核心冲突/递进升级/钩子类型库。`
         : args.kind === "storyboard" || args.kind === "shot"
-          ? `分镜任务按单人生活档执行：总时长约${target}秒，主镜5–8秒+插入/反应2–3秒，用镜头词库（环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState（continuityState 含穿搭=…+标志色配饰+道具食物状态），subtitle 填这一镜台词原文（与对白表一致），meow 填后期配音与环境声稿；纯插入镜不提主角名字，有主角的镜写主角名字；表情大半1–2档、高潮3档；group 按8–12秒一组填。`
+          ? `分镜任务按单人生活档执行：总时长约${target}秒，主镜5–8秒+插入/反应2–3秒，用镜头词库（环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState（continuityState 含穿搭=…+标志色配饰+道具食物状态），subtitle 填这一镜台词原文（与对白表一致），meow 填后期配音与环境声稿；纯插入镜不提主角名字，有主角的镜写主角名字；表情大半1–2档、高潮3档；group 按8–12秒一组填。分镜节奏服从剧本/想象稿所用的结构引擎，节拍可删减重排跳跃，不把分镜凑成采购-回家-吃饭-代价链（引擎是小欲望仪式时除外）。`
           : args.kind === "vision"
-            ? `想象稿按单人生活档执行：约500-800字，按目标时长约${target}秒分段写（日常触发→小欲望→出门采购→回家仪式→小代价→情绪收尾带下集钩子），碎碎念节奏、食物道具插入、换装节点、精致生活实拍画面写清；不要30秒上限话术。`
+            ? `想象稿按单人生活档执行：约500-800字，按本集结构引擎的节奏与目标时长约${target}秒分段写画面流（节拍可删减、重排、跳跃，不凑固定链），变量维度至少变2项并落到画面（开场/结尾/视角/场景节奏/笑点来源），碎碎念节奏、食物道具插入、换装节点、精致生活实拍画面写清；不要30秒上限话术。`
             : args.kind === "extract"
               ? "资产提取按单人生活档执行：角色 lockNote 写标志色配饰（贯穿全片）与换装链（雨衣/家居服/浴帽等）；场景按场所类型命名（家里可奶油，超市/街道/餐馆按场所本身，lockNote 写招牌等剧情文字准确字样）；道具含食材、包装、灶具等（lockNote 写包装文字/颜色款式）。不要提取第二只主角宠物。"
               : args.kind === "enhance"
                 ? "增强融合按单人生活档执行：保持中性干净明亮、按场所类型（奶油只限家里，超市街道餐馆不硬塞奶油家具芥末黄）、标志色配饰一致、剧情文字准确。"
                 : args.kind === "topic"
-                  ? `选题按单人生活档执行：每个角度是单主角生活欲望链（日常触发→小欲望→出门采购→回家仪式→小代价→情绪收尾），时长约${target}秒、${aspect}，不推双宠互动、不强制冲突反转。`
+                  ? `选题按单人生活档执行：每个角度先选结构引擎（角度之间引擎互不重复，填 soloEngine/soloEngineSecondary），角度是单主角生活片、按所选引擎想，时长约${target}秒、${aspect}，不推双宠互动、不强制冲突反转，禁止四个角度都套采购-回家-吃饭链。`
                   : args.kind === "publish"
-                    ? "发布包按单人生活档执行：标题带生活欲望与食物/季节悬念、陪伴感，不剧透小代价笑点与结尾钩子。"
+                    ? "发布包按单人生活档执行：标题带本集具体事件/怪癖细节与陪伴感，不剧透结尾落点；不要默认写成食物季节悬念，除非本集引擎就是天气季节限定或小欲望仪式。"
                     : args.kind === "expression"
                       ? "补神态按单人生活档执行：强度分布大半1–2档微表情、高潮3档、5档只留真笑点（题材分布不是克制）；纯插入镜神态写「无角色插入镜」即可。"
                       : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
@@ -1315,7 +1365,9 @@ ${args.context}
 ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`,
         {
           schema: z.object({
-            options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string() })),
+            options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
+            soloPrimaryEngine: z.string(),
+            soloSecondaryEngine: z.string(),
             script: z.string(),
             vision: z.string(),
             scenes: z.array(
@@ -1345,13 +1397,41 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
           timeout_secs: 150,
         },
       );
+      // 引擎字段服务端兜底校验：非法 id 清空；已定引擎时以已定为准；
+      // 选题角度引擎去重（重复的改派未用引擎，保证同批不重复）。
+      if (!solo) {
+        result.soloPrimaryEngine = "";
+        result.soloSecondaryEngine = "";
+        for (const o of result.options) { o.soloEngine = ""; o.soloEngineSecondary = ""; }
+      } else {
+        const prim = soloEngineOf(args.soloEnginePrimary ?? "");
+        if (prim && (args.kind === "script")) {
+          result.soloPrimaryEngine = prim.id;
+          const sec = soloEngineOf(args.soloEngineSecondary ?? "");
+          result.soloSecondaryEngine = sec && sec.id !== prim.id ? sec.id : "";
+        } else {
+          if (!soloEngineOf(result.soloPrimaryEngine)) result.soloPrimaryEngine = "";
+          if (!soloEngineOf(result.soloSecondaryEngine) || result.soloSecondaryEngine === result.soloPrimaryEngine) result.soloSecondaryEngine = "";
+        }
+        const used = new Set<string>();
+        for (const o of result.options) {
+          if (!soloEngineOf(o.soloEngine) || used.has(o.soloEngine)) {
+            const fresh = SOLO_ENGINES.find((e) => !used.has(e.id)
+              && !(args.avoidEngines ?? []).slice(0, 5).includes(e.id))
+              ?? SOLO_ENGINES.find((e) => !used.has(e.id));
+            o.soloEngine = fresh ? fresh.id : "";
+          }
+          if (o.soloEngine) used.add(o.soloEngine);
+          if (!soloEngineOf(o.soloEngineSecondary) || o.soloEngineSecondary === o.soloEngine) o.soloEngineSecondary = "";
+        }
+      }
       return result;
     },
   }),
 
 
   aiInspiration: defineAction({
-    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。formatProfile=solo-life 时按单人生活档想（生活欲望链、不推双宠互动）；petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
+    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。formatProfile=solo-life 时按单人生活档想（15种结构引擎库、每张卡带 soloEngine 引擎标签且同批互不重复、avoidEngines 历史避重、不推双宠互动、禁止每张都套采购-回家-吃饭链）；petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
     request: z.object({
       direction: z.string().max(40),
       avoid: z.array(z.string().max(120)).max(60),
@@ -1359,11 +1439,13 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       formatProfile: z.enum(["classic", "dialogue-drama", "solo-life"]).optional(),
       aspectRatio: z.enum(["9:16", "16:9"]).optional(),
       targetDuration: z.number().int().min(10).max(300).optional(),
+      avoidEngines: z.array(z.string().max(40)).max(15).optional(),
     }),
     response: z.object({
       ideas: z.array(z.object({
         title: z.string(), theme: z.string(), hook: z.string(), why: z.string(),
         duration: z.string(), difficulty: z.string(), direction: z.string(), basis: z.string(),
+        soloEngine: z.string(), soloEngineSecondary: z.string(),
       })),
       searched: z.boolean(),
       searchNote: z.string(),
@@ -1422,6 +1504,7 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
         ideas: z.array(z.object({
           title: z.string(), theme: z.string(), hook: z.string(), why: z.string(),
           duration: z.string(), difficulty: z.string(), direction: z.string(), basis: z.string(),
+          soloEngine: z.string(), soloEngineSecondary: z.string(),
         })),
       });
       const drama = args.formatProfile === "dialogue-drama";
@@ -1436,7 +1519,7 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
             : "你是一个抖音 AI 萌宠短视频策划，正在帮用户想下一条拍什么（9:16 竖屏、萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、生成视频无声无字幕、声音和字幕后期手动配）。"}
 ${PET_PERSONA}${solo ? `
 ${SOLO_GUIDE}
-灵感按单人生活档想：每张卡是单主角生活欲望链（日常触发→小欲望→出门采购→回家仪式→小代价笑点→情绪收尾带下集钩子），theme 说清它想要什么、去哪、回家怎么兑现、代价是什么，hook 落在日常触发或小欲望的具体画面，duration 填「约${target}秒」，difficulty 写清场景/食物道具难点。绝不推双宠互动、不要双主角闺蜜设定，direction 不要填「双宠互动」。` : ""}${drama ? `
+灵感按单人生活档想：没有固定结构，每张卡先选结构引擎——3张卡的主引擎必须互不重复，soloEngine 填主引擎 id、soloEngineSecondary 填至多1个副引擎 id（没有填空字符串），theme 按所选引擎说清这一集发生什么、靠什么推进，hook 落在该引擎开场方式的具体画面，duration 填「约${target}秒」，difficulty 写清场景/道具难点。禁止3张都套「采购→回家→吃饭→代价」链，「小欲望仪式」同批最多1张且只在主题真的贴合时用。${(args.avoidEngines ?? []).filter((id) => soloEngineOf(id)).length > 0 ? `其他单人生活档项目最近已用引擎（避重，越靠前越近、优先不用）：${(args.avoidEngines ?? []).filter((id) => soloEngineOf(id)).map((id) => soloEngineOf(id)!.name).join("、")}。` : ""}绝不推双宠互动、不要双主角闺蜜设定，direction 不要填「双宠互动」。` : ""}${drama ? `
 ${DRAMA_GUIDE}
 灵感按对白短剧档想：每张卡是一个职业身份（外卖员/店员/司机/摊主等任意职业，不预设具体品牌）+对白冲突+伏笔回收的短剧，theme 说清职业、冲突和结尾回收点，hook 落在第一句台词或职业处境反差，duration 填「约${target}秒」，difficulty 写清场景/配角/道具难点。社会配角以画外音/电话/手部出现。` : ""}
 爆款形态参考：AI 萌宠已从日常升级到剧情短剧（宫斗/职场逆袭/家庭情感、系列连载播放量最高），卡点跳舞、开口说话/唱歌对口型、做饭做家务日常、旅行自拍打卡、打工日常、双宠互动、英语启蒙小课堂也都跑出过爆款。萌宠就是一个小小的人，人类生活、职业、社交和情感里能拍的题材它都能拍。同质化警告：猫挤地铁、猫做饭、猫打工这类模板化套路已经很难拿流量——每个灵感必须带一个差异化钩子（具体场景、反差身份、出人意料的转折或情绪点），不要套模板、不要换个道具重演老梗。
@@ -1451,12 +1534,28 @@ ${picked === "唱歌对口型" ? "唱歌方向硬规则：3 张卡各对应一�
 ${picked === "开口说话吐槽" ? "吐槽方向硬规则：吐槽对象任意——时事热点、事物现象、生活里的一切都可以（天气、物价、堵车、手机、自己上班的日常、网络热梗……），不限定主人，也尽量不要出现主人；3 张卡吐槽对象要彼此不同，优先结合搜索结果里的当前热点/热梗，台词短、奶声奶气、笑点在反差，theme/hook 里点明吐槽谁、第一句台词是什么。" : ""}
 ${petNames.length > 0 ? `萌宠称呼（硬规则）：用户已在本项目选定萌宠：${petNames.join("、")}。标题、主题、钩子、为什么容易火里就用${petNames.length > 1 ? "这些名字" : `「${petNames[0]}」这个名字`}称呼它，不要改名、不要现编昵称，也禁止出现任何其他萌宠名字（不要假设宇宙库/之前项目里还有别的萌宠）。` : "萌宠称呼（硬规则）：用户还没选定萌宠（第1步跳过或没命名），标题、主题、钩子、为什么容易火里一律只用「小猫/小狗/小兔子/萌宠」这类泛称，禁止出现任何具体萌宠名字，也不要给萌宠现起昵称（团子、豆豆这类也不行）；双宠互动就写「两只小猫」「小猫和小狗」。" }
 ${args.avoid.length > 0 ? `这些灵感已经出过了，不要重复、也不要换个说法重演：${args.avoid.join("；")}。` : ""}
-生成恰好 3 张灵感卡，每张填：title 标题（短、抓眼，像抖音标题）；theme 一句话主题（可直接当制作输入，说清谁做什么、看点在哪，约20-40字；唱歌方向 theme 必须含《歌名》-歌手）；hook 开头钩子（前3秒画面或第一句话，从钩子类型库选一种写成具体画面：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，禁止打招呼式铺垫，第一帧主体+冲突+视觉钩子、静音也能看懂）；theme 一句话说清承诺+兑现、陌生人能复述；why 为什么容易火（一句，说清情绪/反差/共鸣/连载性在哪）；duration 建议时长（如「约30秒」）；difficulty 制作难度（简单/中等/较难，后面跟一句原因，如「中等：要两个场景」）；direction 所属方向名；basis 依据的热点/歌曲/爆款选题及出处（一句）。
+生成恰好 3 张灵感卡，每张填：title 标题（短、抓眼，像抖音标题）；soloEngine/soloEngineSecondary 结构引擎 id（只单人生活档填、其余填空字符串）；theme 一句话主题（可直接当制作输入，说清谁做什么、看点在哪，约20-40字；唱歌方向 theme 必须含《歌名》-歌手）；hook 开头钩子（前3秒画面或第一句话，从钩子类型库选一种写成具体画面：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，禁止打招呼式铺垫，第一帧主体+冲突+视觉钩子、静音也能看懂）；theme 一句话说清承诺+兑现、陌生人能复述；why 为什么容易火（一句，说清情绪/反差/共鸣/连载性在哪）；duration 建议时长（如「约30秒」）；difficulty 制作难度（简单/中等/较难，后面跟一句原因，如「中等：要两个场景」）；direction 所属方向名；basis 依据的热点/歌曲/爆款选题及出处（一句）。
 灵感要能真拍成萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，按完整人类生活想，正常该是什么就是什么，以内容质量和看点为先；唱歌/说话方向要在 theme 或 hook 里点明唱什么/说什么。简体中文，只说核心不啰嗦。`,
         { schema: ideaSchema, timeout_secs: 180 },
       );
+      // 灵感卡引擎服务端去重兜底：单人生活档同批主引擎互不重复，
+      // 非法/重复的改派未用引擎（优先避开最近已用）；其他档清空。
+      const usedEngines = new Set<string>();
+      const dedupedIdeas = result.ideas.slice(0, 3).map((i) => {
+        if (!solo) return { ...i, soloEngine: "", soloEngineSecondary: "" };
+        let prim = soloEngineOf(i.soloEngine)?.id ?? "";
+        if (!prim || usedEngines.has(prim)) {
+          const fresh = SOLO_ENGINES.find((e) => !usedEngines.has(e.id)
+            && !(args.avoidEngines ?? []).slice(0, 5).includes(e.id))
+            ?? SOLO_ENGINES.find((e) => !usedEngines.has(e.id));
+          prim = fresh ? fresh.id : "";
+        }
+        if (prim) usedEngines.add(prim);
+        const sec = soloEngineOf(i.soloEngineSecondary)?.id ?? "";
+        return { ...i, soloEngine: prim, soloEngineSecondary: sec && sec !== prim ? sec : "" };
+      });
       return {
-        ideas: result.ideas.slice(0, 3).map((i) => ({ ...i, direction: DIRECTION_NAMES.includes(i.direction) ? i.direction : (picked === "随机" ? "治愈日常Vlog" : picked) })),
+        ideas: dedupedIdeas.map((i) => ({ ...i, direction: DIRECTION_NAMES.includes(i.direction) ? i.direction : (picked === "随机" ? "治愈日常Vlog" : picked) })),
         searched,
         searchNote,
         sources,
