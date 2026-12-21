@@ -81,9 +81,10 @@ const generateInput = z.object({
   // character+scene+prop and go through the side-chat handoff instead, so
   // the locked asset pixels are really referenced — no in-space cover route.
   purpose: z.enum(["asset-character", "asset-scene", "asset-prop"]).optional(),
-  // 项目档（v1.5.0）：classic=经典档（奶油样板间资产），
-  // dialogue-drama=职业对白短剧（真实地点/穿戴身份/剧情文字）。
-  formatProfile: z.enum(["classic", "dialogue-drama"]).optional(),
+  // 项目档：classic=经典档（奶油样板间资产），dialogue-drama=职业
+  // 对白短剧（真实地点/穿戴身份/剧情文字），solo-life=单人生活档
+  // （v1.6.0，中性干净资产、奶油只限家里、剧情文字照资产）。
+  formatProfile: z.enum(["classic", "dialogue-drama", "solo-life"]).optional(),
   denoise: z.number().min(0).max(1),
   orientation: z.enum(["square", "landscape", "portrait"]),
 });
@@ -165,19 +166,42 @@ const DRAMA_ISOLATION: Record<string, { rule: string; negative: string }> = {
   },
 };
 
+/* 单人生活档资产基线（v1.6.0）：中性干净明亮，奶油样板间只适用于
+   家里场景；超市/街道/餐馆按场所本身干净明亮生成，不硬塞奶油家具
+   与芥末黄；角色/道具中性干净背景；剧情文字照资产。干净分离不变。 */
+const SOLO_ASSET_BASELINE =
+  "NEUTRAL CLEAN BRIGHT ASSET STYLE (solo-life profile only): photorealistic reference material, clean, bright and tidy with true-to-life colors and bright even daylight. Home scenes (living room/bedroom/kitchen) may use a warm cream home-magazine tone; supermarkets, streets, small restaurants and other public places keep their OWN real place character — their own shelves, signage, tables, street furniture and light — clean and well-kept, never restyled as a cream living-room showroom, no forced cream furniture, no mustard-yellow accents outside the home. Character and prop assets on a clean neutral background. Story-required signage/packaging lettering exactly as specified, readable, never mirrored, never garbled; no watermark, no unrelated text.";
+const SOLO_ASSET_NEGATIVE =
+  "3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, excessive cinematic color grading, overdone HDR, artificial AI-generated look, clutter, dirty, shabby, worn, dim, floating subject, floating objects, deformed paws, extra limbs, mirrored text, garbled lettering, unrelated text";
+const SOLO_ISOLATION: Record<string, { rule: string; negative: string }> = {
+  "asset-character": {
+    rule: "ASSET IMAGE — CHARACTER THREE-VIEW SHEET ONLY: one single image showing the SAME one real pet from front, side and back views side by side, full body in each view, identical identity/colors and the same signature-color accessory in all three views, on a clean neutral background in bright, soft daylight. Clean, groomed, photorealistic living pet — fluffy well-kept fur with individual strands, bright clear eyes with real reflections. This character is a little person living a full human life alone. No scene, no furniture, no other animals, no people. This image defines the character material; it is NOT a story moment.",
+    negative: "other animals, people, scene background, furniture, landscape, extra characters, changed accessory",
+  },
+  "asset-scene": {
+    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a clean, bright, tidy photorealistic image of ONLY the empty location itself, exactly the place the story describes (layout, furniture/shelves, light, time of day), nobody in it, at real human-life scale. Style by place type: a home interior may be warm cream home-magazine style; a supermarket, street or restaurant stays itself — its own shelving, signage, tables and street character, clean and bright with true-to-life colors, NEVER restyled into a cream living-room showroom and no mustard-yellow home accents forced in. Story-required signage lettering exactly as specified, readable, never mirrored or garbled. ABSOLUTELY NO cat, NO dog, NO pet, NO animal, NO people, NO character, no silhouette. Just the empty place, ready to stage the solo-life story in later.",
+    negative: "cat, dog, pet, animal, kitten, puppy, people, person, character, mascot, creature, silhouette, face, eyes, paws, fur, mirrored text, garbled lettering",
+  },
+  "asset-prop": {
+    rule: "ASSET IMAGE — PROP ONLY: a clean photorealistic reference photo of ONLY this single prop/object, the WHOLE object, centered, on a clean neutral background in bright, soft daylight, at its correct real-world form and scale (food is real appetizing food at a real portion; a vehicle is full-size, never a toy/miniature unless the story explicitly says so). Crisp material texture and true-to-life colors. Any packaging/signage lettering spelled exactly as specified, readable, never mirrored, never garbled. No animal, no pet, no people, no scene, no other objects.",
+    negative: "animal, pet, cat, dog, people, person, character, scene background, furniture, other objects, hands, mirrored text, garbled lettering",
+  },
+};
+
 function assemblePrompt(input: GenerateInput, variation: number): string {
   const purpose = input.purpose ?? "asset-prop";
   const drama = input.formatProfile === "dialogue-drama";
-  const iso = (drama ? DRAMA_ISOLATION : ISOLATION)[purpose]!;
+  const solo = input.formatProfile === "solo-life";
+  const iso = (drama ? DRAMA_ISOLATION : solo ? SOLO_ISOLATION : ISOLATION)[purpose]!;
   // 资产卡没有锁定特征描述：资产生图靠剧本+成片想象稿故事上下文判断这项
   // 资产在剧情里是什么。参考图识图描述（空间内带不了像素时的通道）
   // 只保留一份，不再叠加任何文字复述。
-  const parts: string[] = [iso.rule, drama ? DRAMA_ASSET_BASELINE : ASSET_CLEAN_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
+  const parts: string[] = [iso.rule, drama ? DRAMA_ASSET_BASELINE : solo ? SOLO_ASSET_BASELINE : ASSET_CLEAN_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
   if (input.style.trim()) parts.push(`Style: ${input.style.trim()}`);
   if (input.prompt.trim()) parts.push(`Subject: ${input.prompt.trim()}`);
   if (input.storyContext?.trim()) {
     parts.push(
-      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the asset style for this profile (classic: bright cream home-magazine; dialogue-drama: lived-in real location with moderate wear and story lettering kept exact). If it asks for cartoon/CGI/plastic looks, render the closest photorealistic version instead.",
+      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the asset style for this profile (classic: bright cream home-magazine; dialogue-drama: lived-in real location with moderate wear and story lettering kept exact; solo-life: neutral clean bright, cream only at home, public places keep their own character, story lettering kept exact). If it asks for cartoon/CGI/plastic looks, render the closest photorealistic version instead.",
       "FORM AND SCALE MUST MATCH THE STORY ROLE: a vehicle the pet rides in, waits for or boards is a REAL full-size vehicle, never a toy, model, miniature or replica — unless the story explicitly says it is a toy/model/miniature, in which case draw exactly that toy/model. Same logic everywhere: food is real food at a real portion (not a plastic replica), buildings/furniture/tools are the real things at real scale, unless the story explicitly says toy/model/miniature. Never shrink a real thing into a cute miniature version.",
       "If a reference-image description below defines this subject's identity, identity follows the reference; the story context then only clarifies role and setting, never overrides the reference.",
       `--- story context ---\n${input.storyContext.trim()}\n--- end of story context ---`,
@@ -193,11 +217,11 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
   }
   if (input.references.length > 0) parts.push(denoiseInstruction(input.denoise));
   const negatives = [input.negative.trim(), iso.negative,
-    drama ? DRAMA_ASSET_NEGATIVE : ASSET_NEGATIVE,
-    drama ? "watermark, unrelated text" : "text, watermark, logo"].filter(Boolean).join(", ");
+    drama ? DRAMA_ASSET_NEGATIVE : solo ? SOLO_ASSET_NEGATIVE : ASSET_NEGATIVE,
+    drama || solo ? "watermark, unrelated text" : "text, watermark, logo"].filter(Boolean).join(", ");
   parts.push(`Do NOT include: ${negatives}`);
   parts.push(VARIATIONS[variation] ?? VARIATIONS[0]!);
-  parts.push(drama
+  parts.push(drama || solo
     ? "Single image, no watermark, no border frame; only story-required lettering exactly as specified, readable, never mirrored or garbled."
     : "Single image, no text, no watermark, no logo, no border frame.");
   return parts.join("\n");
@@ -328,6 +352,20 @@ const DRAMA_GUIDE = `职业对白短剧档（硬规则，覆盖上文经典档�
 - 职业身份靠穿戴版三视图锁定：职业装、帽子、背带、随身箱包正/侧/背一致；招牌/箱体Logo等剧情必需文字照资产锁定说明、不可镜像乱码，只禁无关文字水印。车辆/大道具按真实尺度。
 - 分镜节奏：允许2–4秒对白镜、反应镜、插入镜（洒落、接物、招牌、建筑低角度、扔垃圾、金额特效），镜头类型 shotType 填 对白/反应/插入/动作/交代，切点落在台词转折与表情反应；动作/交代镜可5–10秒。视频分组仍约10秒遵循最佳、单组≤30秒，组内可含多个短镜。每镜填 speaker 说话人、dialogueChannel 声音位置（画内/画外/电话/系统提示/无）、continuityState 连续性账本（关键道具在谁手里/位置/状态、污渍破损是否保留、手机餐盒等颜色款式、金额数字，写成「道具=持有者/状态；金额=数字」）。复杂动作（骑车穿人流、跳柜台、爬楼滑扶手、进食）拆成可生成的动作段，不在一镜塞满。
 - 声音：生成视频仍无声无字幕供后期配音。台词只进对白表与分镜 subtitle/speaker 字段，action/expression 只写看得见的张嘴口型、反应与动作，不写台词引号、不写出声；画外/电话/系统提示的镜画面给听者反应或手部，不露说话人的脸。meow 写后期声音稿：多角色配音提示+环境声/拟音（如「后期配音：顾客画外音；环境声：楼道脚步、餐馆嘈杂」）。`;
+
+/* 单人生活档（v1.6.0）：中间档——明亮精致生活实拍+横屏长片+生活
+   对白+短镜插入。复用职业档对白表/账本/连续性/短镜基础设施，
+   换掉风格与剧本规则；经典/职业档规则不变。 */
+const SOLO_GUIDE = `单人生活档（硬规则，覆盖上文经典档冲突处）：
+- 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、想象稿分段、分镜总时长都按这个格式，不要写死9:16/30秒，也不要用30秒上限话术。想象稿按目标时长分段写画面流。
+- 剧本骨架（生活欲望链，不是冲突链）：日常触发（天气/季节/刷到好吃的/家里缺什么）→小欲望（想吃想买想做一件事）→出门/采购过程（路上、超市/市场/小店，试吃、比价、店员画外音）→回家仪式（认真做、摆盘、四锅同上这类仪式感）→小代价笑点（撑到洗四倍碗、收拾残局、钱包瘪了）→情绪收尾带下集钩子（季节情绪落点+下一集想做什么）。不强制核心冲突、不强制2-3个递进升级、不套钩子类型库；开头用日常触发+小欲望的画面抓人即可，治愈陪伴感优先于反转。单主角一个人过日子，不写双宠对手戏、不写闺蜜分工。
+- 对白：以自言自语、对镜头碎碎念、电话、店员/路人画外音为主。剧本步同时产出对白表（dialogueLines：speaker、line、channel 画内/画外/电话/系统提示、seconds、lipSync、reaction 可空——碎碎念没有对方就填空字符串）和道具账本（setupPayoffs：setup 关键道具/食物来源、payoff 去向/兑现、timing 时机、ledger 状态，如食材买了多少最后吃完没有、代价落在哪）。台词短、生活话、带季节和食物的具体感。
+- 成片风格：真实生活实拍但精致——明亮干净、自然光/场景现有光充足、主体清晰居中可读、背景适度柔化、轻微手持感、真实毛发材质、食物与道具特写有质感（蒸汽/油光/纹理）。不要写业余抓拍词：不要随手拍不完美、不要主体贴边、不要自动对焦寻找、不要曝光呼吸、不要深景深禁令式说法。公共场所允许背景路人远景虚化路过不互动，店员只出声不抢镜；负向只防无关近景人物。招牌/包装等剧情文字照资产、不可镜像乱码，只禁无关文字/字幕/水印。
+- 表情强度分布（题材分布，不是克制规则）：大半镜1–2档微表情（淡淡开心、专注、满足、嫌弃地皱鼻子这类具体小动作），高潮/兑现镜3档，5档只留真笑点一处左右。神态字段结构不变（情绪+强度+面部+身体+变化），只是强度按这个分布选。
+- 换装连续性：每镜 continuityState 含穿搭状态（写「穿搭=雨衣/家居服/浴帽/出门装」）+标志色配饰（贯穿全片不变，如黄帽子/绿发夹）+关键道具食物状态；换装必须有交代（回家换家居服、洗澡戴浴帽），相邻镜穿搭无故跳变是穿帮。
+- 分镜节奏与镜头词库：主镜5–8秒+插入/反应2–3秒。镜头词库：环境交代（横屏交代街道/超市/家里空间）、跟拍（出门路上）、过肩（看货架/看锅）、第一人称爪子（拿商品、开冰箱、夹菜）、自拍碎碎念（对镜头说话）、食物俯拍特写（蒸汽纹理）、道具插入（包装、数值、玻璃起雾、灶台）、反应近景（试吃表情）、情绪空镜（窗外雨、起雾玻璃、季节落点）。shotType 填 对白/反应/插入/动作/交代，speaker/dialogueChannel 每镜填（无台词填空/无）。纯食物/道具/空镜插入镜：shotType=插入，action 与 freezeMoment 只写插入主体本身、不要提主角名字、不要写爪子入画（第一人称爪子镜是动作镜不是纯插入，要提主角名字）；有主角的镜 action 与 freezeMoment 写主角名字。视频分组按8–12秒一组（场景/动作单元断组），group 字段照此填。
+- 资产按场景类型：家里场景可以明亮奶油，超市/街道/餐馆按场所本身干净明亮（货架招牌桌椅照场所），不硬塞奶油家具与芥末黄；角色/道具中性干净背景，标志色配饰写进角色 lockNote。
+- 声音：生成视频仍无声无字幕供后期配音。台词只进对白表与分镜 subtitle/speaker，action/expression 只写看得见的张嘴口型与动作，不写台词引号、不写出声；画外/电话镜画面给主角听的反应。meow 写后期声音稿（碎碎念/画外音配音提示+环境声，如「后期配音：主角碎碎念、店员画外音；环境声：超市广播、雨声」）。`;
 
 const aiShot = z.object({
   duration: z.number(),
@@ -937,7 +975,7 @@ export const Actions = {
   }),
 
   runGenerate: defineAction({
-    description: "真实生成两张候选图（部分成功保留成功图）。这是资产锁定步生图，风格是明亮奶油风家居杂志/样板间质感（米白奶油色墙面、浅木地板家具、米白布艺配芥末黄点缀、黄麻地毯、白纱帘、阳光斜洒、细木框抽象画、角落绿植，色彩清爽低饱和、家具崭新无磨损无杂物；场景尤其如此，角色/道具同样明亮干净精致；不追求手机随手拍的真实杂乱，真实手机拍摄只保留在分镜图/封面/视频成片），负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/杂物/磨损/破旧/AI感/漂浮/畸形爪子。资产图（角色三视图干净精致设定图/空场景干净整洁的场景设定图/道具干净的产品图，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
+    description: "真实生成两张候选图（部分成功保留成功图）。这是资产锁定步生图，风格是明亮奶油风家居杂志/样板间质感（米白奶油色墙面、浅木地板家具、米白布艺配芥末黄点缀、黄麻地毯、白纱帘、阳光斜洒、细木框抽象画、角落绿植，色彩清爽低饱和、家具崭新无磨损无杂物；场景尤其如此，角色/道具同样明亮干净精致；不追求手机随手拍的真实杂乱，真实手机拍摄只保留在分镜图/封面/视频成片），负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/杂物/磨损/破旧/AI感/漂浮/畸形爪子。资产图（角色三视图干净精致设定图/空场景干净整洁的场景设定图/道具干净的产品图，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；formatProfile 分流资产风格：classic 奶油样板间、dialogue-drama 真实地点磨损、solo-life 中性干净明亮（奶油只限家里，超市街道餐馆按场所本身）。分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
     request: generateInput,
     response: z.object({
       slots: z.array(slotOut),
@@ -1145,13 +1183,13 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解（按想象稿拆长镜）→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0（16:9约90秒、生活欲望链剧本、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解→分镜图→生成视频→发布包。",
     request: z.object({
       kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
       brief: z.string().max(4000),
       context: z.string().max(14000),
-      formatProfile: z.enum(["classic", "dialogue-drama"]).optional(),
+      formatProfile: z.enum(["classic", "dialogue-drama", "solo-life"]).optional(),
       aspectRatio: z.enum(["9:16", "16:9"]).optional(),
       targetDuration: z.number().int().min(10).max(300).optional(),
     }),
@@ -1185,8 +1223,9 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const drama = args.formatProfile === "dialogue-drama";
-      const aspect = args.aspectRatio ?? (drama ? "16:9" : "9:16");
-      const target = args.targetDuration ?? (drama ? 90 : 30);
+      const solo = args.formatProfile === "solo-life";
+      const aspect = args.aspectRatio ?? (drama || solo ? "16:9" : "9:16");
+      const target = args.targetDuration ?? (drama || solo ? 90 : 30);
       const empty =
         "其余字段填空字符串（vision 只在想象稿/拆分镜任务里填）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
       const task =
@@ -1225,6 +1264,25 @@ ${empty}`
                   : args.kind === "extract"
                   ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
                   : `生成抖音发布包：title 标题（一句话带萌宠和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短，悬念标题：只给一半信息、逼人点进来，配故事里情绪最强的一帧做封面；不要把兑现/结局写在封面上剧透）。title 同理带钩子悬念但不剧透兑现，pinned 置顶评论抛能站队的具体互动问题（与剧本互动结尾呼应，没有就新抛一个）。萌宠就是一个小小的人，文案按它的完整人类生活和情绪写，看点正常放大，不把它写成被饲养的宠物。${empty}`;
+      const soloAddendum = !solo ? "" : `
+${SOLO_GUIDE}
+本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
+        ? `剧本任务按单人生活档执行：script 写约400-700字一段话完整故事（日常触发→小欲望→出门/采购→回家仪式→小代价笑点→情绪收尾带下集钩子），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，自言自语/碎碎念/电话/店员路人画外音为主，reaction 可空，预估秒数合计接近${target}秒的对白量、留出动作插入时间），setupPayoffs 填3-6条道具账本（关键道具/食物来源与去向）；关键台词在故事里带出，对白表是台词唯一完整版。不强制核心冲突/递进升级/钩子类型库。`
+        : args.kind === "storyboard" || args.kind === "shot"
+          ? `分镜任务按单人生活档执行：总时长约${target}秒，主镜5–8秒+插入/反应2–3秒，用镜头词库（环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState（continuityState 含穿搭=…+标志色配饰+道具食物状态），subtitle 填这一镜台词原文（与对白表一致），meow 填后期配音与环境声稿；纯插入镜不提主角名字，有主角的镜写主角名字；表情大半1–2档、高潮3档；group 按8–12秒一组填。`
+          : args.kind === "vision"
+            ? `想象稿按单人生活档执行：约500-800字，按目标时长约${target}秒分段写（日常触发→小欲望→出门采购→回家仪式→小代价→情绪收尾带下集钩子），碎碎念节奏、食物道具插入、换装节点、精致生活实拍画面写清；不要30秒上限话术。`
+            : args.kind === "extract"
+              ? "资产提取按单人生活档执行：角色 lockNote 写标志色配饰（贯穿全片）与换装链（雨衣/家居服/浴帽等）；场景按场所类型命名（家里可奶油，超市/街道/餐馆按场所本身，lockNote 写招牌等剧情文字准确字样）；道具含食材、包装、灶具等（lockNote 写包装文字/颜色款式）。不要提取第二只主角宠物。"
+              : args.kind === "enhance"
+                ? "增强融合按单人生活档执行：保持中性干净明亮、按场所类型（奶油只限家里，超市街道餐馆不硬塞奶油家具芥末黄）、标志色配饰一致、剧情文字准确。"
+                : args.kind === "topic"
+                  ? `选题按单人生活档执行：每个角度是单主角生活欲望链（日常触发→小欲望→出门采购→回家仪式→小代价→情绪收尾），时长约${target}秒、${aspect}，不推双宠互动、不强制冲突反转。`
+                  : args.kind === "publish"
+                    ? "发布包按单人生活档执行：标题带生活欲望与食物/季节悬念、陪伴感，不剧透小代价笑点与结尾钩子。"
+                    : args.kind === "expression"
+                      ? "补神态按单人生活档执行：强度分布大半1–2档微表情、高潮3档、5档只留真笑点（题材分布不是克制）；纯插入镜神态写「无角色插入镜」即可。"
+                      : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
       const dramaAddendum = !drama ? "" : `
 ${DRAMA_GUIDE}
 本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
@@ -1243,16 +1301,18 @@ ${DRAMA_GUIDE}
                     ? "发布包按对白短剧档执行：标题带职业身份与对白金句悬念，不剧透结尾回收/算账结果。"
                     : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
       const result = await ctx.inference.complete(
-        `${drama
-          ? `你是一个抖音职业对白短剧策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠职业对白短剧（真实地点、对白推进、伏笔回收；生成视频无声无字幕、声音字幕后期手动配，剧情必需文字照资产）。`
-          : "你是一个抖音萌宠短视频策划，正在做一条 9:16 竖屏萌宠短视频（萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、生成视频无声无字幕、声音和字幕后期手动配）。"}
-${PET_PERSONA}${dramaAddendum}
+        `${solo
+          ? `你是一个抖音单人生活档策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠单人生活片（明亮精致生活实拍、自己碎碎念+店员路人画外音、食物道具插入镜；生成视频无声无字幕、声音字幕后期手动配，剧情文字照资产）。`
+          : drama
+            ? `你是一个抖音职业对白短剧策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠职业对白短剧（真实地点、对白推进、伏笔回收；生成视频无声无字幕、声音字幕后期手动配，剧情必需文字照资产）。`
+            : "你是一个抖音萌宠短视频策划，正在做一条 9:16 竖屏萌宠短视频（萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、生成视频无声无字幕、声音和字幕后期手动配）。"}
+${PET_PERSONA}${dramaAddendum}${soloAddendum}
 用户要求：${args.brief || "做一条新的萌宠视频"}
 已有内容与锁定规则（必须遵守，不要推翻已确认决定）：
 ${args.context}
 萌宠称呼（硬规则，通用版不预设萌宠）：只有上下文明确给了「本项目已选定的萌宠」名字，或用户要求/主题里自己写了名字，才用那个名字；否则一律用「小猫/小狗/萌宠」泛称，禁止编造具体名字，也禁止假设是之前项目/萌宠宇宙里的某只已有角色。
 任务：${task}
-${args.kind === "script" && !drama ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`,
+${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`,
         {
           schema: z.object({
             options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string() })),
@@ -1291,12 +1351,12 @@ ${args.kind === "script" && !drama ? "剧本只写一段话故事，不要展开
 
 
   aiInspiration: defineAction({
-    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
+    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。formatProfile=solo-life 时按单人生活档想（生活欲望链、不推双宠互动）；petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
     request: z.object({
       direction: z.string().max(40),
       avoid: z.array(z.string().max(120)).max(60),
       petNames: z.array(z.string().trim().min(1).max(60)).max(6).default([]),
-      formatProfile: z.enum(["classic", "dialogue-drama"]).optional(),
+      formatProfile: z.enum(["classic", "dialogue-drama", "solo-life"]).optional(),
       aspectRatio: z.enum(["9:16", "16:9"]).optional(),
       targetDuration: z.number().int().min(10).max(300).optional(),
     }),
@@ -1365,13 +1425,18 @@ ${args.kind === "script" && !drama ? "剧本只写一段话故事，不要展开
         })),
       });
       const drama = args.formatProfile === "dialogue-drama";
-      const aspect = args.aspectRatio ?? (drama ? "16:9" : "9:16");
-      const target = args.targetDuration ?? (drama ? 90 : 30);
+      const solo = args.formatProfile === "solo-life";
+      const aspect = args.aspectRatio ?? (drama || solo ? "16:9" : "9:16");
+      const target = args.targetDuration ?? (drama || solo ? 90 : 30);
       const result = await ctx.inference.complete(
-        `${drama
-          ? `你是一个抖音职业对白短剧策划，正在帮用户想下一条拍什么（${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒、真实地点、对白推进、伏笔回收；生成视频无声无字幕、声音字幕后期手动配）。`
-          : "你是一个抖音 AI 萌宠短视频策划，正在帮用户想下一条拍什么（9:16 竖屏、萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、生成视频无声无字幕、声音和字幕后期手动配）。"}
-${PET_PERSONA}${drama ? `
+        `${solo
+          ? `你是一个抖音单人生活档策划，正在帮用户想下一条拍什么（${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒、明亮精致生活实拍、单主角碎碎念+画外音；生成视频无声无字幕、声音字幕后期手动配）。`
+          : drama
+            ? `你是一个抖音职业对白短剧策划，正在帮用户想下一条拍什么（${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒、真实地点、对白推进、伏笔回收；生成视频无声无字幕、声音字幕后期手动配）。`
+            : "你是一个抖音 AI 萌宠短视频策划，正在帮用户想下一条拍什么（9:16 竖屏、萌宠自拍/三脚架/第三人称跟拍感、画面内无文字、生成视频无声无字幕、声音和字幕后期手动配）。"}
+${PET_PERSONA}${solo ? `
+${SOLO_GUIDE}
+灵感按单人生活档想：每张卡是单主角生活欲望链（日常触发→小欲望→出门采购→回家仪式→小代价笑点→情绪收尾带下集钩子），theme 说清它想要什么、去哪、回家怎么兑现、代价是什么，hook 落在日常触发或小欲望的具体画面，duration 填「约${target}秒」，difficulty 写清场景/食物道具难点。绝不推双宠互动、不要双主角闺蜜设定，direction 不要填「双宠互动」。` : ""}${drama ? `
 ${DRAMA_GUIDE}
 灵感按对白短剧档想：每张卡是一个职业身份（外卖员/店员/司机/摊主等任意职业，不预设具体品牌）+对白冲突+伏笔回收的短剧，theme 说清职业、冲突和结尾回收点，hook 落在第一句台词或职业处境反差，duration 填「约${target}秒」，difficulty 写清场景/配角/道具难点。社会配角以画外音/电话/手部出现。` : ""}
 爆款形态参考：AI 萌宠已从日常升级到剧情短剧（宫斗/职场逆袭/家庭情感、系列连载播放量最高），卡点跳舞、开口说话/唱歌对口型、做饭做家务日常、旅行自拍打卡、打工日常、双宠互动、英语启蒙小课堂也都跑出过爆款。萌宠就是一个小小的人，人类生活、职业、社交和情感里能拍的题材它都能拍。同质化警告：猫挤地铁、猫做饭、猫打工这类模板化套路已经很难拿流量——每个灵感必须带一个差异化钩子（具体场景、反差身份、出人意料的转折或情绪点），不要套模板、不要换个道具重演老梗。
