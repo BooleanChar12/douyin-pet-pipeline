@@ -440,6 +440,24 @@ const SOLO_GUIDE = `单人生活档（硬规则，覆盖上文经典档冲突处
 - 资产按场景类型：家里场景可以明亮奶油，超市/街道/餐馆按场所本身干净明亮（货架招牌桌椅照场所），不硬塞奶油家具与芥末黄；角色/道具中性干净背景，标志色配饰写进角色 lockNote。
 - 声音：生成视频仍无声无字幕供后期配音。台词只进对白表与分镜 subtitle/speaker，action/expression 只写看得见的张嘴口型与动作，不写台词引号、不写出声；画外/电话镜画面给主角听的反应。meow 写后期声音稿（碎碎念/画外音配音提示+环境声，如「后期配音：主角碎碎念、店员画外音；环境声：超市广播、雨声」）。`;
 
+/* 分镜任务专用精简档位规则（v1.8.1）：拆分镜时只带与分镜有关的
+   规则，不再把引擎库全文、资产规则、对白表格式等整份 SOLO_GUIDE/
+   DRAMA_GUIDE 塞进每一次调用——长片分镜本来输出就大，提示词再堆
+   无关规则会直接生成超时（90 秒单人生活档实测 inference timed out）。
+   剧本/选题/资产/增强仍用完整版指南，规则本身不删、只是分任务带。 */
+const SOLO_STORYBOARD_GUIDE = `单人生活档分镜规则（硬规则，覆盖经典档冲突处）：
+- 格式照任务给的画幅与目标时长（默认16:9横屏、约60/90/120秒），不要写死9:16/30秒。单主角一个人过日子，不写双宠对手戏；不强制核心冲突/递进升级/钩子类型库，分镜节奏服从本集已定的结构引擎（节拍可删减、重排、跳跃，不把分镜凑成采购-回家-吃饭-代价链，除非引擎就是小欲望仪式）。
+- 对白以自言自语、对镜头碎碎念、电话、店员/路人画外音为主；台词照对白表原文填 subtitle、说话人填 speaker、声音位置填 dialogueChannel（画内/画外/电话/系统提示/无），不另编台词。生成视频无声无字幕：action/expression 只写看得见的张嘴口型与动作，不写台词引号、不写出声；meow 写后期配音与环境声稿。
+- 成片风格：真实生活实拍但精致——明亮干净、自然光/场景现有光充足、主体清晰居中可读、背景适度柔化、轻微手持感、真实毛发材质、食物与道具特写有质感。不要业余抓拍词（随手拍不完美/主体贴边/自动对焦寻找/曝光呼吸）。公共场所背景路人远景虚化不互动、店员只出声；招牌/包装等剧情文字照资产、不可镜像乱码，只禁无关文字/字幕/水印。
+- 表情强度分布（题材分布，不是克制）：大半镜1–2档微表情、高潮/兑现镜3档、5档只留真笑点一处左右；神态字段结构不变（情绪+强度+面部+身体+变化）。
+- 每镜 continuityState 含穿搭状态（写「穿搭=…」）+标志色配饰（贯穿全片不变）+关键道具/食物状态；换装必须有交代，相邻镜穿搭无故跳变是穿帮。
+- 节奏与镜头词库：主镜5–8秒+插入/反应2–3秒；镜头词库：环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜。shotType 填 对白/反应/插入/动作/交代。纯食物/道具/空镜插入镜：shotType=插入，action 与 freezeMoment 只写插入主体本身、不提主角名字、不写爪子入画；有主角的镜 action 与 freezeMoment 写主角名字。视频分组按8–12秒一组，group 照此填。`;
+const DRAMA_STORYBOARD_GUIDE = `职业对白短剧分镜规则（硬规则，覆盖经典档冲突处）：
+- 格式照任务给的画幅与目标时长（默认16:9横屏、约60/90/120秒），不要写死9:16/30秒。对白是剧情发动机：台词照对白表原文填 subtitle、说话人填 speaker、声音位置填 dialogueChannel（画内/画外/电话/系统提示/无），不另编台词；伏笔与回收/账本照上下文，结尾回收主要伏笔、数字前后对得上。
+- 场景是真实地点：生活痕迹与适度磨损保留，真实但不脏乱失控；干净明亮护栏与奶油样板间基线在本档不适用。社会配角以画外音、电话另一端、第一人称手部、腿部/背影背景出现（不等于主人身份），写清谁入画、露多少、谁只出声。职业穿戴身份与招牌/箱体Logo等剧情文字照资产、不可镜像乱码，只禁无关文字水印；车辆/大道具按真实尺度。
+- 节奏：2–4秒对白镜/反应镜/插入镜为主，动作/交代镜5–10秒；shotType 填 对白/反应/插入/动作/交代，切点落在台词转折与表情反应；视频分组约10秒遵循最佳、单组≤30秒，group 照此填。复杂动作拆成可生成的动作段。
+- 每镜 continuityState 写连续性账本（关键道具在谁手里/位置/状态、污渍破损、颜色款式、金额数字）。生成视频无声无字幕：action/expression 只写看得见的张嘴口型、反应与动作，不写台词引号、不写出声；meow 写后期配音与环境声拟音稿。`;
+
 const aiShot = z.object({
   duration: z.number(),
   shotSize: z.string(),
@@ -1256,7 +1274,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/资产提取（只分析名词实体）/按剧本拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），剧本与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共8步，v1.8.0 删除成片想象步）：选萌宠→说主题→剧本→资产锁定（依据剧本+主题/对白表/账本提取名词实体资产）→分镜拆解（按剧本+对白表/账本/已锁定资产名拆）→分镜图→生成视频→发布包。资产只分析名词实体：角色/场景地点/道具物件，方位词组（窗边/桌边/沙发旁）与动作、情绪、天气、氛围一律不建卡，提取提示词规则+确定性过滤双层把关，手动卡不受限、已有卡不自动删。旧项目已有 vision 数据保留在 JSON 里不展示不使用，旧步号映射到新8步。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/资产提取（只分析名词实体）/按剧本拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），剧本与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共8步，v1.8.0 删除成片想象步）：选萌宠→说主题→剧本→资产锁定（依据剧本+主题/对白表/账本提取名词实体资产）→分镜拆解（按剧本+对白表/账本/已锁定资产名拆）→分镜图→生成视频→发布包。资产只分析名词实体：角色/场景地点/道具物件，方位词组（窗边/桌边/沙发旁）与动作、情绪、天气、氛围一律不建卡，提取提示词规则+确定性过滤双层把关，手动卡不受限、已有卡不自动删。旧项目已有 vision 数据保留在 JSON 里不展示不使用，旧步号映射到新8步。长片分镜防超时（v1.8.1）：60秒以上分镜服务端按约30秒一段分段并行拆再拼接（按对白表顺序均分、单段失败重试一次），每个任务只产出它需要的字段，分镜类只带分镜专用精简规则、每镜字段限长，运镜/补神态只回需要的字段不抄回整表。",
     request: z.object({
       kind: z.enum(["topic", "script", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1307,8 +1325,9 @@ export const Actions = {
       const solo = args.formatProfile === "solo-life";
       const aspect = args.aspectRatio ?? (drama || solo ? "16:9" : "9:16");
       const target = args.targetDuration ?? (drama || solo ? 90 : 30);
-      const empty =
-        "其余字段填空字符串（soloPrimaryEngine/soloSecondaryEngine 与 options 的 soloEngine/soloEngineSecondary 只在单人生活档选题/剧本任务填引擎 id、其余填空字符串）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
+      // v1.8.1 起每个任务只要求它真正产出的字段（见下方按任务精简
+      // 输出结构），不再让模型把无关字段逐个填空。
+      const empty = "只填本任务要求的字段。";
       const task =
         args.kind === "topic"
           ? `生成 4 个不同的选题角度，每个填 options 一项：topic 选题、hook 开头钩子（前3秒抓人，从钩子类型库选：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，写成具体画面、禁止打招呼式铺垫）、script 一句话剧情梗概（只是方向，不是剧本；一句话说清「承诺+兑现」，陌生人听一遍能复述，一条只讲一个核心冲突/反转）。萌宠就是一个小小的人，按完整人类生活、职业、社交和情感想角度，角度要彼此明显不同，以内容质量和看点为先。\n${SCRIPT_GUIDE}${empty}`
@@ -1316,11 +1335,14 @@ export const Actions = {
             ? `写剧本：就是一段话，讲清楚这个故事就行。基于主题与选定选题方向创作；萌宠形象以参考图为准，故事里只写名字、性格和动作，不要描写毛色、眼色、配饰等外形（有参考图，文字复述是冗余）。
 script 填一段完整的故事，约150-300字，一段话写完（不要分段、不要标题、不要列表）：起因、经过、转折或笑点、结尾都讲清楚，让人读完就知道这条视频演什么；萌宠的性格和情绪变化在故事里自然带出来。开头第一句就要有画面感和钩子，能勾住人看下去。
 不要写场次、时间段、镜头景别运镜、字幕文案、叫声提示这些详细字段——那些是下一步分镜拆解的事，这一步只讲故事。例外：上下文内容方向是唱歌对口型/开口说话吐槽时，故事里要把关键歌词/台词写出来（唱什么、说什么、情绪怎么变），这是这个方向的灵魂。唱歌方向按主题里定的那首歌写（歌名歌手不要换、不要编造榜单名次），写清唱哪一段、为什么这首歌适合它唱；吐槽方向对象任意——时事热点、事物现象、生活里的一切都可以吐槽，不限定主人（也尽量别写主人）。即使上下文里有旧版的详细剧本，也不要照它的格式写，只写一段话故事。
-故事要能拍成 9:16 竖屏萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，职业、社交、情绪、表情和动作都按完整人类生活写，正常该是什么就是什么；多只萌宠时写清谁在做什么、不混淆。\n${SCRIPT_GUIDE}\nscenes 填空数组。${empty}`
+故事要能拍成 9:16 竖屏萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，职业、社交、情绪、表情和动作都按完整人类生活写，正常该是什么就是什么；多只萌宠时写清谁在做什么、不混淆。\n${SCRIPT_GUIDE}\n${empty}`
               : args.kind === "scene"
               ? `只重写用户指定的这一场，scenes 只填一场（title/action/dialogue/emotion），与前后场衔接。${empty}`
               : args.kind === "storyboard"
-                ? `按剧本拆分镜表（依据剧本+对白表/账本/已锁定资产名）：shots 填分镜表，严格照剧本的故事顺序与画面拆：每镜对应剧本的一段情节，时长与剧本节奏对齐，切镜点、表演、运镜、字幕声音落点都照剧本与对白表，场景名沿用已锁定资产名，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕稿短句（每句不超过12字；长镜可以一句对应其中一个落点，没有合适字幕填空；只是后期手动加的字幕稿，生成画面不上字幕），meow 写后期声音稿：默认写用户后期手动配的声音（如「后期手动配：萌宠叫一声/环境声/音乐」，没有填空），生成视频本身无声；上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期手动配演唱/说话：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 只写嘴巴按节奏开合的口型表演并明说不出声（不写唱出声/开口说话出声、不写台词引号），expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）。\n${SCRIPT_GUIDE}\n${STORYBOARD_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}\n${REAL_PHONE_GUIDE}
+                ? `按剧本拆分镜表（依据剧本+对白表/账本/已锁定资产名）：shots 填分镜表，严格照剧本的故事顺序与画面拆：每镜对应剧本的一段情节，时长与剧本节奏对齐，切镜点、表演、运镜、字幕声音落点都照剧本与对白表，场景名沿用已锁定资产名，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕稿短句（每句不超过12字；长镜可以一句对应其中一个落点，没有合适字幕填空；只是后期手动加的字幕稿，生成画面不上字幕），meow 写后期声音稿：默认写用户后期手动配的声音（如「后期手动配：萌宠叫一声/环境声/音乐」，没有填空），生成视频本身无声；上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期手动配演唱/说话：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 只写嘴巴按节奏开合的口型表演并明说不出声（不写唱出声/开口说话出声、不写台词引号），expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）。每镜字段写精炼、信息密度不降但不啰嗦（长片镜数多，字段写太长会生成超时）：action 不超过70字、expression 不超过60字、camera 不超过60字、freezeMoment 不超过45字、continuity 不超过45字、continuityState 不超过50字、meow 不超过35字、shotSize 不超过30字；不要复述规则、不要重复同一信息。
+${STORYBOARD_GUIDE}${drama || solo ? "" : `\n${SHOT_TIMING_GUIDE}`}
+${EXPRESSION_GUIDE}
+${CAMERA_GUIDE}${drama || solo ? "" : `\n${REAL_PHONE_GUIDE}`}
 ${empty}`
                 : args.kind === "shot"
                   ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作，freezeMoment 写定格瞬间一句话只落一个场景），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，按剧情演）。
@@ -1330,12 +1352,12 @@ ${CAMERA_GUIDE}
 ${REAL_PHONE_GUIDE}
 ${empty}`
                   : args.kind === "camera"
-                  ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；其余字段（duration/expression/action/freezeMoment/scene/continuity/subtitle/meow/group）原样抄回，不要增删镜、不要改动作。景别配合表演：动作和空间重要就中景/全景看清身体动作，表情和表演重要就近景或面部特写看清脸、camera 落点停在脸上，按内容选、不按强度设门槛。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、表情重要的镜近景或面部特写、急推/甩镜整组最多一次。
+                  ? `只重写已有分镜的运镜，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应，每镜只认真写 shotSize（景别+机位角度+起始构图）和 camera（按下面运镜方法，结合这一镜的动作、场景、字幕情绪、时长和前后镜选运镜）；每镜只填 shotSize 和 camera 两个字段（其余字段不用返回、服务端不会动它们），不要增删镜、不要改动作。景别配合表演：动作和空间重要就中景/全景看清身体动作，表情和表演重要就近景或面部特写看清脸、camera 落点停在脸上，按内容选、不按强度设门槛。长镜运镜设计成撑满整镜的完整运动弧线。旧版 shotSize 里混着的简写运镜（如「手机跟拍，推近」）要拆开：景别机位留 shotSize，运镜按方法重写进 camera 并写具体。通盘看一组：相邻镜运镜不重复、景别有收有放、表情重要的镜近景或面部特写、急推/甩镜整组最多一次。
 ${CAMERA_GUIDE}
 ${REAL_PHONE_GUIDE}
 ${empty}`
                   : args.kind === "expression"
-                  ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：萌宠就是一个小小的人，像给真人演员写表演一样逐镜按剧情写（情绪+强度+具体面部动作+身体语言+变化触发点），该开心大笑、震惊、落泪、生气就照实写，该平静就写平静，不预设大多数镜无表情、不限制强表情次数和强度。结合这一镜的动作、字幕、声音、剧本和前后镜判断情绪怎么走，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在表情表演重要、需要看清脸时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
+                  ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：萌宠就是一个小小的人，像给真人演员写表演一样逐镜按剧情写（情绪+强度+具体面部动作+身体语言+变化触发点），该开心大笑、震惊、落泪、生气就照实写，该平静就写平静，不预设大多数镜无表情、不限制强表情次数和强度。结合这一镜的动作、字幕、声音、剧本和前后镜判断情绪怎么走，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在表情表演重要、需要看清脸时改成近景或面部特写，其余镜原样填回；每镜只填 expression、freezeMoment、shotSize 三个字段（其余字段不用返回、服务端不会动它们），不要增删镜、不要改动作和运镜。
 ${EXPRESSION_GUIDE}
 ${empty}`
                   : args.kind === "enhance"
@@ -1347,6 +1369,13 @@ ${empty}`
         if (!solo) return "";
         const prim = soloEngineOf(args.soloEnginePrimary ?? "");
         const sec = soloEngineOf(args.soloEngineSecondary ?? "");
+        // 分镜类任务不产出引擎字段：只告诉它本集引擎与节奏，不带
+        // 引擎库全文和填回要求（v1.8.1 防生成超时）。
+        if (args.kind !== "script" && args.kind !== "topic") {
+          return prim
+            ? `\n本集结构引擎：主引擎「${prim.name}」（节奏：${prim.rhythm}）${sec && sec.id !== prim.id ? `，副引擎「${sec.name}」只做点缀` : ""}。节奏服从这个引擎，不要换引擎、不要套其他引擎的固定链。`
+            : "";
+        }
         const avoid = (args.avoidEngines ?? []).filter((id) => soloEngineOf(id));
         const lines: string[] = [];
         if (prim) lines.push(`本集已定结构引擎：主引擎「${prim.name}」（id=${prim.id}；适用：${prim.fit}；节奏：${prim.rhythm}）${sec && sec.id !== prim.id ? `，副引擎「${sec.name}」（id=${sec.id}）只做点缀不抢主线` : "，无副引擎"}。严格按这个引擎写，soloPrimaryEngine 填「${prim.id}」、soloSecondaryEngine 填「${sec && sec.id !== prim.id ? sec.id : ""}」，不要换引擎、不要套其他引擎的固定链。`);
@@ -1355,8 +1384,9 @@ ${empty}`
         if (avoid.length > 0) lines.push(`其他单人生活档项目最近已用引擎（避重，越靠前越近、越要避开/降权）：${avoid.map((id) => soloEngineOf(id)!.name).join("、")}。`);
         return `\n${lines.join("\n")}`;
       })();
+      const storyboardKind = args.kind === "storyboard" || args.kind === "shot" || args.kind === "camera" || args.kind === "expression";
       const soloAddendum = !solo ? "" : `
-${SOLO_GUIDE}${soloEngineNote}
+${storyboardKind ? SOLO_STORYBOARD_GUIDE : SOLO_GUIDE}${soloEngineNote}
 本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
         ? `剧本任务按单人生活档执行：先定结构引擎（见上），script 写约400-700字一段话完整故事、按所选引擎节奏写顺（节拍可删减重排跳跃，不凑固定链），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，自言自语/碎碎念/电话/店员路人画外音为主，reaction 可空，预估秒数合计接近${target}秒的对白量、留出动作插入时间），setupPayoffs 填3-6条道具账本（关键道具/食物来源与去向）；关键台词在故事里带出，对白表是台词唯一完整版。不强制核心冲突/递进升级/钩子类型库。`
         : args.kind === "storyboard" || args.kind === "shot"
@@ -1373,7 +1403,7 @@ ${SOLO_GUIDE}${soloEngineNote}
                       ? "补神态按单人生活档执行：强度分布大半1–2档微表情、高潮3档、5档只留真笑点（题材分布不是克制）；纯插入镜神态写「无角色插入镜」即可。"
                       : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
       const dramaAddendum = !drama ? "" : `
-${DRAMA_GUIDE}
+${storyboardKind ? DRAMA_STORYBOARD_GUIDE : DRAMA_GUIDE}
 本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
         ? `剧本任务按对白短剧档执行：script 写约400-700字一段话完整故事（职业身份、冲突升级、重复梗变奏、结尾回收/算账闭环），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，预估秒数合计接近${target}秒的对白量、留出动作反应时间），setupPayoffs 填3-6条伏笔与回收/账本；关键台词在故事里带出，对白表是台词唯一完整版。`
         : args.kind === "storyboard" || args.kind === "shot"
@@ -1387,8 +1417,7 @@ ${DRAMA_GUIDE}
                   : args.kind === "publish"
                     ? "发布包按对白短剧档执行：标题带职业身份与对白金句悬念，不剧透结尾回收/算账结果。"
                     : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
-      const result = await ctx.inference.complete(
-        `${solo
+      const basePrompt = `${solo
           ? `你是一个抖音单人生活档策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠单人生活片（明亮精致生活实拍、自己碎碎念+店员路人画外音、食物道具插入镜；生成视频无声无字幕、声音字幕后期手动配，剧情文字照资产）。`
           : drama
             ? `你是一个抖音职业对白短剧策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠职业对白短剧（真实地点、对白推进、伏笔回收；生成视频无声无字幕、声音字幕后期手动配，剧情必需文字照资产）。`
@@ -1399,40 +1428,125 @@ ${PET_PERSONA}${dramaAddendum}${soloAddendum}
 ${args.context}
 萌宠称呼（硬规则，通用版不预设萌宠）：只有上下文明确给了「本项目已选定的萌宠」名字，或用户要求/主题里自己写了名字，才用那个名字；否则一律用「小猫/小狗/萌宠」泛称，禁止编造具体名字，也禁止假设是之前项目/萌宠宇宙里的某只已有角色。
 任务：${task}
-${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`,
-        {
-          schema: z.object({
-            options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
-            soloPrimaryEngine: z.string(),
-            soloSecondaryEngine: z.string(),
-            script: z.string(),
-                  scenes: z.array(
-              z.object({
-                title: z.string(),
-                action: z.string(),
-                dialogue: z.string(),
-                emotion: z.string(),
-              }),
-            ),
-            entities: z.array(
-              z.object({
-                category: z.string(),
-                name: z.string(),
-                lockNote: z.string(),
-              }),
-            ),
-            dialogueLines: z.array(aiDialogueLine),
-            setupPayoffs: z.array(aiSetupPayoff),
-            shots: z.array(aiShot),
-            title: z.string(),
-            body: z.string(),
-            tags: z.string(),
-            pinned: z.string(),
-            coverText: z.string(),
+${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`;
+      /* 按任务精简输出结构（v1.8.1 防生成超时）：以前所有任务共用
+         一个全字段结构，模型每步都要把无关字段逐个填空；长片分镜
+         （90 秒十几镜×每镜十几个字段）一次生成直接 inference
+         timed out。现在每个任务只要求它真正产出的字段，其余字段
+         服务端填默认值，响应结构不变、客户端不用改。 */
+      const result = {
+        options: [] as Array<{ topic: string; hook: string; script: string; soloEngine: string; soloEngineSecondary: string }>,
+        soloPrimaryEngine: "",
+        soloSecondaryEngine: "",
+        script: "",
+        scenes: [] as Array<{ title: string; action: string; dialogue: string; emotion: string }>,
+        entities: [] as Array<{ category: string; name: string; lockNote: string }>,
+        dialogueLines: [] as Array<z.infer<typeof aiDialogueLine>>,
+        setupPayoffs: [] as Array<z.infer<typeof aiSetupPayoff>>,
+        shots: [] as Array<z.infer<typeof aiShot>>,
+        title: "",
+        body: "",
+        tags: "",
+        pinned: "",
+        coverText: "",
+      };
+      const infer = async <T,>(prompt: string, schema: z.ZodType<T>): Promise<T> =>
+        ctx.inference.complete(prompt, { schema, timeout_secs: 150 });
+      const blankShot = (): z.infer<typeof aiShot> => ({
+        duration: 0, shotSize: "", camera: "", expression: "", action: "",
+        freezeMoment: "", scene: "", continuity: "", subtitle: "", meow: "",
+        group: 1, shotType: "", speaker: "", dialogueChannel: "", continuityState: "",
+      });
+      if (args.kind === "storyboard" && target >= 60) {
+        /* 长片分镜分段并行拆（v1.8.1）：60 秒拆 2 段、90 秒拆 3 段、
+           120 秒拆 4 段，每段约 30 秒同时生成再按段拼接。一次拆
+           完整张 90 秒分镜表实测必然超时；分段后每段输出约 1/3，
+           总耗时约等于一段。分段按对白表顺序均分（上下文里数对白
+           句数），没有对白表就按剧本情节进度均分；每段都带完整
+           剧本+对白表+账本上下文，承接关系靠分段要求写清。 */
+        const segments = Math.min(4, Math.ceil(target / 30));
+        const dialogueCount = (args.context.match(/^\d+\.\s[^\n]*（(?:画内|画外|电话|系统提示)/gm) ?? []).length;
+        const segPrompt = (k: number): string => {
+          const a = Math.round((target * (k - 1)) / segments);
+          const b = Math.round((target * k) / segments);
+          const lineRange = dialogueCount >= segments
+            ? `，对应对白表第 ${Math.floor((dialogueCount * (k - 1)) / segments) + 1}–${Math.floor((dialogueCount * k) / segments)} 句`
+            : "（按剧本情节进度均分到这一段）";
+          return `${basePrompt}
+
+分段拆解要求（最高优先级，覆盖上文「拆完整分镜表」的说法）：全片约${target}秒，服务端把分镜拆成${segments}段并行生成，你只负责第${k}段（共${segments}段），覆盖全片约第${a}–${b}秒对应的剧本情节${lineRange}。只输出本段的分镜（本段时长合计约${b - a}秒、通常5–8镜），不要重复其他段的情节和台词，不要把全片都拆完；本段台词照对白表原文填 subtitle、说话人照对白表。${k === 1 ? "首镜就是钩子画面。" : "承接上一段结尾的道具/穿搭/位置状态，第一镜顺着上一段最后一镜接上。"}${k === segments ? "尾镜落兑现/循环/互动收尾。" : "最后一镜为下一段留自然衔接，不要提前收尾兑现。"}group 填 ${k}。`;
+        };
+        const parts = await Promise.all(
+          Array.from({ length: segments }, async (_, i) => {
+            const schema = z.object({ shots: z.array(aiShot) });
+            try {
+              return await infer(segPrompt(i + 1), schema);
+            } catch {
+              // 单段失败重试一次（其余段并行不受影响），再失败才整体报错。
+              return infer(segPrompt(i + 1), schema);
+            }
           }),
-          timeout_secs: 150,
-        },
-      );
+        );
+        result.shots = parts.flatMap((part) => part.shots);
+      } else if (args.kind === "topic") {
+        const r = await infer(basePrompt, z.object({
+          options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
+          soloPrimaryEngine: z.string(),
+          soloSecondaryEngine: z.string(),
+        }));
+        result.options = r.options;
+        result.soloPrimaryEngine = r.soloPrimaryEngine;
+        result.soloSecondaryEngine = r.soloSecondaryEngine;
+      } else if (args.kind === "script") {
+        const r = await infer(basePrompt, z.object({
+          script: z.string(),
+          dialogueLines: z.array(aiDialogueLine),
+          setupPayoffs: z.array(aiSetupPayoff),
+          soloPrimaryEngine: z.string(),
+          soloSecondaryEngine: z.string(),
+        }));
+        result.script = r.script;
+        result.dialogueLines = r.dialogueLines;
+        result.setupPayoffs = r.setupPayoffs;
+        result.soloPrimaryEngine = r.soloPrimaryEngine;
+        result.soloSecondaryEngine = r.soloSecondaryEngine;
+      } else if (args.kind === "scene") {
+        const r = await infer(basePrompt, z.object({
+          scenes: z.array(z.object({ title: z.string(), action: z.string(), dialogue: z.string(), emotion: z.string() })),
+        }));
+        result.scenes = r.scenes;
+      } else if (args.kind === "extract") {
+        const r = await infer(basePrompt, z.object({
+          entities: z.array(z.object({ category: z.string(), name: z.string(), lockNote: z.string() })),
+        }));
+        result.entities = r.entities;
+      } else if (args.kind === "enhance") {
+        const r = await infer(basePrompt, z.object({ script: z.string() }));
+        result.script = r.script;
+      } else if (args.kind === "publish") {
+        const r = await infer(basePrompt, z.object({
+          title: z.string(), body: z.string(), tags: z.string(), pinned: z.string(), coverText: z.string(),
+        }));
+        result.title = r.title;
+        result.body = r.body;
+        result.tags = r.tags;
+        result.pinned = r.pinned;
+        result.coverText = r.coverText;
+      } else if (args.kind === "camera") {
+        // 只回景别+运镜，不再把整张分镜表抄回（镜数多时抄回必超时）。
+        const r = await infer(basePrompt, z.object({
+          shots: z.array(z.object({ shotSize: z.string(), camera: z.string() })),
+        }));
+        result.shots = r.shots.map((shot) => ({ ...blankShot(), ...shot }));
+      } else if (args.kind === "expression") {
+        const r = await infer(basePrompt, z.object({
+          shots: z.array(z.object({ expression: z.string(), freezeMoment: z.string(), shotSize: z.string() })),
+        }));
+        result.shots = r.shots.map((shot) => ({ ...blankShot(), ...shot }));
+      } else {
+        const r = await infer(basePrompt, z.object({ shots: z.array(aiShot) }));
+        result.shots = r.shots;
+      }
       // 引擎字段服务端兜底校验：非法 id 清空；已定引擎时以已定为准；
       // 选题角度引擎去重（重复的改派未用引擎，保证同批不重复）。
       if (!solo) {

@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.8.1";
 
 /* 抖音萌宠视频流水线（通用版，v1.8.0 起 8 步：成片想象步已删除，
    剧本之后直接资产锁定、分镜直接按剧本拆）
@@ -406,14 +406,6 @@ const phoneFramingOf = (shot: Shot): string => {
 /** 一键生成全部的并发：实测 5 项并行（每项2张、共10张图同时生成）全部成功，
  *  按最大值的 80% 定为同时生成 4 项（8 张），其余按顺序排队、空位出来自动进入下一轮。 */
 const BATCH_CONCURRENCY = 4;
-/** 分镜签名：分镜内容变了，资产步就重新自动分析角色/场景/道具。 */
-const shotsSig = (shots: Shot[]): string => {
-  const str = shots.map((x) => `${x.action}|${x.scene}`).join(";;");
-  let h = 5381;
-  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
-  return `${shots.length}:${h.toString(36)}`;
-};
-
 /** 文本签名：依据文本改了，下游提示词/任务包签名对不上、标已过期。 */
 const textSigOf = (text: string): string => {
   const str = text.trim();
@@ -1229,7 +1221,8 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
 - 宇宙库去重（v1.5.1 起，重要）：萌宠宇宙库里同一资产只显示一份，复用进别的项目的副本不是新资产、不再重复入列。聚合时按资产身份去重：优先沿复用来源链（reusedFrom 的源项目+原编号/原路径）追溯到最初原件归为同一身份，来源记录缺失的旧数据靠图片内容指纹（服务端 blob etag+字节数，字节一致才算同一张）兜底；角色、场景、道具三类同理，不同图片哪怕同名绝不误合并。保留条优先最初原件（无复用来源、项目最早），原件所在项目已删除时保留现存副本中的一条，不能把资产去没；显示的来源项目/原编号/原路径用保留条的。所有入口一致去重、计数按去重后算：第1步「从宇宙库选萌宠（N只）」计数与列表、资产步每卡「从宇宙库选」面板、资产步自动匹配复用提示、图片库。当前项目已复用过该资产时，去重后的那一条按别名（原件与各副本的 key）比对正确标记「已添加/已在本项目」不可重复选。选中复用时来源记录指向保留条/最初原件，不形成副本的副本链；复制仍是真复制、源项目删除不影响本项目。只在宇宙库聚合展示层去重，不删任何项目里的图片，旧项目内容不回改。
-- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.8.0（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.8.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
+- 长片分镜防超时（v1.8.1 起，重要）：60 秒以上的分镜拆解服务端按约 30 秒一段分段并行生成（60 秒拆 2 段、90 秒拆 3 段、120 秒拆 4 段，按对白表顺序均分、每段带完整剧本/对白表/账本/资产名上下文并写清承接关系、单段失败重试一次），拼成完整分镜表；禁止一次调用拆完整张长片分镜表（90 秒十几镜实测必然 inference timed out）。每个 AI 任务只要求它真正产出的字段（不再全字段逐个填空），分镜类任务（拆分镜/单镜/运镜/补神态）只带分镜专用精简规则（不塞引擎库全文/资产规则/剧本结构/经典档长镜规则进单人生活与职业档），每镜字段限长（action≤70字、expression≤60字、camera≤60字、freezeMoment≤45字、continuity≤45字、continuityState≤50字、meow≤35字、shotSize≤30字）；运镜只回 shotSize+camera、补神态只回 expression+freezeMoment+shotSize，不抄回整张分镜表；客户端分镜类上下文不重复塞整份档位规则/核心人设/引擎库，重新拆分镜不带旧分镜表；生成超时界面提示中文并可重试，已有内容不丢。经典档约 30 秒分镜仍一次拆完、规则不变。
+- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.8.1（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.8.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间：
 
@@ -1795,19 +1788,25 @@ export function App() {
     const petNames = [...new Set(proj.assets
       .filter((a) => a.kind === "角色" && a.name.trim())
       .map((a) => a.name.trim()))];
+    // 分镜类任务（拆分镜/单镜/运镜/补神态）上下文瘦身（v1.8.1 防
+    // 生成超时）：档位整份规则、核心人设、引擎库全文服务端都会带
+    // 分镜专用版，客户端不再重复塞；重新拆分镜也不带旧分镜表
+    // （照剧本重拆，旧表只会撑大上下文）。剧本/对白表/账本/资产名
+    // 这些真正依据照常全带。
+    const storyboardKind = kind === "storyboard" || kind === "camera" || kind === "expression";
     const lines = [
       isSoloLifeProfile(proj)
         ? `抖音单人生活档，${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"}，目标约${proj.targetDuration}秒；单主角生活片，生成视频无声无字幕，碎碎念/画外音与字幕后期手动配，剧情文字（招牌/包装）照资产。`
         : isDramaProfile(proj)
           ? `抖音职业对白短剧，${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"}，目标约${proj.targetDuration}秒；生成视频无声无字幕，台词与字幕后期手动配，剧情必需文字（招牌/Logo）照资产。`
           : "抖音 9:16 萌宠短视频，萌宠自拍/三脚架/第三人称跟拍感，画面内无文字，字幕后期添加。",
-      isDramaProfile(proj) ? DRAMA_RULE : isSoloLifeProfile(proj) ? SOLO_RULE : "",
-      PET_PERSONA,
+      storyboardKind ? "" : isDramaProfile(proj) ? DRAMA_RULE : isSoloLifeProfile(proj) ? SOLO_RULE : "",
+      storyboardKind ? "" : PET_PERSONA,
       petNames.length > 0
         ? `本项目已选定的萌宠：${petNames.join("、")}。选题/剧本/分镜/发布包里就用这些名字称呼它们，不要改名，也不要引入其他萌宠名字。`
         : "本项目还没选定萌宠：只用「小猫/小狗/萌宠」泛称，不要给萌宠起具体名字，也不要假设它是之前项目里的哪只；只有用户主题/选题里自己写了名字时才用那个名字。",
-      isSoloLifeProfile(proj) && soloEngineBrief(proj),
-      isSoloLifeProfile(proj) && recentSoloEngines().length > 0 && `其他单人生活档项目最近已用结构引擎（避重：优先不用、至少降权，最近的越靠前越要避开）：${recentSoloEngines().map((id) => soloEngineName(id)).join("、")}。`,
+      isSoloLifeProfile(proj) && !storyboardKind && soloEngineBrief(proj),
+      isSoloLifeProfile(proj) && !storyboardKind && recentSoloEngines().length > 0 && `其他单人生活档项目最近已用结构引擎（避重：优先不用、至少降权，最近的越靠前越要避开）：${recentSoloEngines().map((id) => soloEngineName(id)).join("、")}。`,
       proj.idea && `用户主题：${proj.idea}`,
       proj.direction && directionRule(proj.direction),
       proj.topic && `选题：${proj.topic}`,
@@ -1816,7 +1815,7 @@ export function App() {
       isDialogueProfile(proj) && proj.dialogueLines.length > 0 && `对白表（下游分镜照此派生，不要另编台词）：\n${proj.dialogueLines.map((d, i) => `${i + 1}. ${d.speaker || "（未填说话人）"}（${d.channel}，约${d.seconds}秒${d.lipSync ? "，露嘴对口型" : "，不露嘴"}）：「${d.line}」${d.reaction ? ` 对方反应：${d.reaction}` : ""}`).join("\n")}`,
       isDialogueProfile(proj) && proj.setupPayoffs.length > 0 && `${isSoloLifeProfile(proj) ? "道具账本（来源与去向要闭环）" : "伏笔与回收/账本（结尾必须回收）"}：\n${proj.setupPayoffs.map((x, i) => `${i + 1}. 埋：${x.setup} → 收：${x.payoff}${x.timing ? `（时机：${x.timing}）` : ""}${x.ledger ? ` 账本：${x.ledger}` : ""}`).join("\n")}`,
       // 资产提取只依据剧本+主题/对白表/账本（资产在分镜之前），不带分镜。
-      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒${s.shotType ? ` 类型：${s.shotType}` : ""}${s.speaker ? ` 说话人：${s.speaker}（${s.dialogueChannel || "画内"}）` : ""} 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 定格瞬间：${s.freezeMoment || "（未填写）"} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity}${s.continuityState ? ` 连续性：${s.continuityState}` : ""} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
+      kind !== "extract" && kind !== "storyboard" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒${s.shotType ? ` 类型：${s.shotType}` : ""}${s.speaker ? ` 说话人：${s.speaker}（${s.dialogueChannel || "画内"}）` : ""} 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 定格瞬间：${s.freezeMoment || "（未填写）"} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity}${s.continuityState ? ` 连续性：${s.continuityState}` : ""} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
       // 资产只报名字和是否已锁定图：没有锁定特征描述，形象以参考图为准，
       // 场景/道具的样子由剧本和分镜上下文决定。
       ...proj.assets.map((a) => `资产[${a.kind}]${a.name || "未命名"}${a.imageId ? "（已锁定参考图）" : "（还没锁定图）"}${a.lockNote.trim() ? ` 穿戴/文字锁定：${a.lockNote.trim()}` : ""}`),
@@ -1981,7 +1980,10 @@ export function App() {
         showToast("发布包已生成，可直接改");
       }
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "AI 生成失败");
+      const msg = e instanceof Error ? e.message : "";
+      showToast(/timed out|timeout|could not confirm/i.test(msg)
+        ? "这次生成超时了，结果没回来。再点一次重试，已有内容不会丢"
+        : msg || "AI 生成失败，再试一次");
     } finally {
       setAiBusy(null);
     }
@@ -3753,7 +3755,6 @@ export function App() {
   const keyframePrompt = (shot: Shot, index: number): string => {
     if (!proj) return "";
     const refs = lockedRefsForShot(shot);
-    const code = shotCode(shot, index);
     const solo = isSoloLifeProfile(proj);
     const hasRoleRef = refs.some((r) => r.refType.startsWith("角色"));
     const pureInsert = shot.shotType === "插入" && !hasRoleRef;
@@ -3861,7 +3862,6 @@ export function App() {
       .map((r) => byCode.get(r.code))
       .filter((a): a is VideoAttachment => Boolean(a));
     const voice = directionDef(proj.direction)?.voice;
-    const drama = isDramaProfile(proj);
     const solo = isSoloLifeProfile(proj);
     const pureInsert = shot.shotType === "插入"
       && !shotRefs.some((r) => r.refType.startsWith("角色"));
