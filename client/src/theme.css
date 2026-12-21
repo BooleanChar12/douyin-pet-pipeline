@@ -16,20 +16,25 @@
   --text-2xl--line-height: 32px;
 }
 
+/* 黑曜石展厅（v1.7.0）：近黑空间里骨白大字是展品，荧光黄绿只亮一次。
+   令牌：obsidian #090B10 / gallery #10131A / bone #F2EFE6 /
+   ash #9CA3AF / hairline rgba(242,239,230,.14) / signal #D8FF3E。
+   signal 只给主 CTA、当前状态小点与一个关键词，每视口最多 3 次；
+   选中态用骨白底 obsidian 字，不铺荧光。状态色不借 signal。 */
 :root {
-  color-scheme: light;
-  --bg: #f5f1ea;
-  --surface: #ede7dc;
-  --paper: #faf7f1;
-  --text: #2b2620;
-  --dim: #6f675c;
-  --faint: #a39a8c;
-  --border: #ddd5c7;
-  --accent: #c15f3c;
-  --on-accent: #fff8f2;
-  --ok: #5d8a4a;
-  --bad: #b84a39;
-  --radius: 6px;
+  color-scheme: dark;
+  --bg: #090b10;
+  --surface: #10131a;
+  --paper: #10131a;
+  --text: #f2efe6;
+  --dim: #9ca3af;
+  --faint: #8b94a3;
+  --border: rgba(242, 239, 230, 0.14);
+  --accent: #d8ff3e;
+  --on-accent: #090b10;
+  --ok: #7fc97f;
+  --bad: #ff8a75;
+  --radius: 14px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--paper);
   --space-muted: var(--dim);
@@ -44,10 +49,38 @@ html, body {
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
 }
 
+/* 展示标题：衬线大字，排版本身成为画面 */
 .serif {
-  font-family: "Songti SC", "STSong", "Noto Serif SC", "SimSun", serif;
+  font-family: Georgia, "Songti SC", "STSong", "Noto Serif SC", "SimSun", serif;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* 导航/编号/元信息：12px 大字距 */
+.meta {
+  font-size: 12px;
+  letter-spacing: 0.14em;
+}
+
+/* 招牌动作：标题/区块逐行升起，其余安静 */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rise {
+  animation: rise 750ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.rise-1 { animation-delay: 60ms; }
+.rise-2 { animation-delay: 120ms; }
+.rise-3 { animation-delay: 180ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rise, .rise-1, .rise-2, .rise-3 { animation: none; }
 }
 
 @layer base {
@@ -56,8 +89,39 @@ body {
   }
 }
 
+/* 深色底控件可读可操作：输入/下拉/文本域统一 gallery 面、骨白字、12px 圆角 */
+#space-scroll :is(input, select, textarea) {
+  border-radius: 12px;
+  color: var(--text);
+  caret-color: var(--text);
+}
+#space-scroll :is(input, textarea)::placeholder {
+  color: var(--faint);
+}
+#space-scroll select option {
+  background: var(--surface);
+  color: var(--text);
+}
+#space-scroll :is(input, select, textarea):focus-visible {
+  outline: 1px solid rgba(242, 239, 230, 0.55);
+  outline-offset: 1px;
+}
+#space-scroll button:focus-visible {
+  outline: 1px solid rgba(242, 239, 230, 0.55);
+  outline-offset: 2px;
+}
+
+/* 卡片只用于真实对象（项目/资产图/分镜图）：媒体与大面板 18px 圆角；
+   纯文字区块靠发丝线与留白分组。资产图/分镜图本身不加滤镜不改色。 */
+#space-scroll .rounded-md {
+  border-radius: 18px;
+}
+#space-scroll :is(input, select, textarea).rounded-md {
+  border-radius: 12px;
+}
+
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
 
-input[type="range"] { accent-color: var(--accent); }
-input[type="checkbox"] { accent-color: var(--accent); }
+input[type="range"] { accent-color: var(--text); }
+input[type="checkbox"] { accent-color: var(--text); }

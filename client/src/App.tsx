@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.6.1";
+const APP_VERSION = "1.7.0";
 
 /* 抖音萌宠视频流水线（通用版）
    选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
@@ -1135,7 +1135,7 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 视频分组与插入镜（v1.6.0 P0 修复，全档）：经典档总时长≤30秒仍1组；长片（职业/单人生活档及超30秒）按场景/动作单元分8–12秒一组，不再贪心塞满30秒，单镜超12秒单独成组，任务包时长提醒与新分组一致。插入镜无角色：lockedRefsForShot 角色兜底修正——shotType=插入或明确无角色的纯食物/道具/空镜插入不得带入角色资产，只有本镜确有主角（提到角色名/说话人，或非插入镜的经典单主角长镜）才带角色，视频附件同理；分镜图提示词对无角色插入镜不写神态/身份句、写插入主体特写。
 - 新建项目所有步骤内容为空，不带任何默认内容、示例角色、示例场景或预填文本，不预设任何特定宠物；第一步只上传三视图，不做识图、不显示锁定描述，形象以三视图为准。
 - 参考图优先、提示词不复述（重要）：只要生成时带了参考图（分镜图/视频任务包引用素材文件、质检带参考图），提示词里只写参考图路径/名称和「严格照参考图」，绝不把毛色、眼色、配饰、场景布局、道具外观这些锁定描述再抄一遍——参考图本身就是标准，复述是冗余还会和图打架。资产卡不设「锁定特征」描述框（第一步和资产步都不显示）：生成资产图本身时不靠一段孤立的文字定义，而是把剧本内容和成片想象稿作为故事上下文一起带给生图 AI，让它结合剧情判断这项资产到底是什么（见第5步）。空间内原生生图带不了参考像素时，生成当下才临时把参考图识图成描述带入，且只写一份、不重复。
-- 手机优先步骤向导：顶部进度（第几步/共9步），底部「上一步/下一步」，可跳回已完成步骤修改，自动保存、刷新恢复。视觉：暖象牙纸面 #f5f1ea、陶土橙 #c15f3c、衬线中文标题、发丝线、小圆角；无渐变无玻璃拟态。
+- 手机优先步骤向导：顶部进度（第几步/共9步），底部「上一步/下一步」，可跳回已完成步骤修改，自动保存、刷新恢复。视觉（v1.7.0 黑曜石展厅，重要）：像深夜美术馆发布会——近黑空间里骨白大字是展品、荧光黄绿只亮一次。令牌：底色 obsidian #090B10、次级面 gallery #10131A、主文字 bone #F2EFE6、次文字 ash #9CA3AF、发丝线 rgba(242,239,230,.14)、唯一强调色 signal #D8FF3E；signal 每视口最多出现3次（主CTA、当前选中/状态小点、一个关键词或图形），不铺满标签图标，选中态用骨白底obsidian字，状态色不借signal。展示标题 Georgia/Songti SC/Noto Serif SC 衬线大字（字重500、字距-0.02em、行高1.05–1.1），正文 PingFang SC 15px/1.65，导航与元信息12px字距0.14em。顶部极简导航（品牌/当前步/主行动，手机端保留这三样），9步索引为文字行、当前步骨白字+signal小点不用整块荧光底；主按钮 signal底obsidian字胶囊形带箭头、一个视口一个，次按钮透明底骨白描边胶囊。卡片只用于真实对象（项目、资产图、分镜图），纯文字区块用发丝线与留白分组；媒体/大面板圆角18–24px、输入框12px、按钮胶囊。动效只留一个招牌动作（标题逐行升起），常规入场 translateY(16px)→0、750ms、cubic-bezier(.22,1,.36,1)、错峰60ms，尊重 prefers-reduced-motion。深色底下输入框/文本域/下拉/折叠/表格/状态提示必须可读可操作，正文对比度≥4.5:1；资产图与分镜图本身不加滤镜不改色。禁忌：紫蓝渐变、渐变文字、玻璃拟态、发光阴影、漂浮光球、三张等宽卡片排排坐、荧光色到处点缀、Emoji当图标、把展示页长滚动叙事塞进工具。
 - 入口顺序（重要）：首页只有「新建项目」入口+我的项目列表+图片库/设置，首页不放主题输入框、不放灵感生成、不放开始制作。点新建项目直接进第1步先选萌宠三视图（上传或从宇宙库选，可跳过），第2步说主题时才出现两条路线（我自己想主题/没灵感AI帮我想，见第2步）；项目标题在主题确定后随主题更新（用户自己改过标题则不覆盖）。
 - 项目按条存档：新建/继续/删除，服务端持久化。删除要二次确认（先说明删除范围、再确认一次才执行）：确认后项目数据、空间内该项目独占的图片/视频素材与素材准备数据一并删除（被其他项目共用的图保留），助手电脑上的素材目录 ~/workspace/your_files/pet-factory/p<项目ID>/ 由助手任务递归删除全部文件（空间服务端删不到真实磁盘；先启动助手任务、启动失败就什么都不删可重试），助手删完校验目录不存在后回写确认，界面轮询到回写才提示目录已删，未确认只说还没确认。
 
@@ -1157,7 +1157,7 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
 - 宇宙库去重（v1.5.1 起，重要）：萌宠宇宙库里同一资产只显示一份，复用进别的项目的副本不是新资产、不再重复入列。聚合时按资产身份去重：优先沿复用来源链（reusedFrom 的源项目+原编号/原路径）追溯到最初原件归为同一身份，来源记录缺失的旧数据靠图片内容指纹（服务端 blob etag+字节数，字节一致才算同一张）兜底；角色、场景、道具三类同理，不同图片哪怕同名绝不误合并。保留条优先最初原件（无复用来源、项目最早），原件所在项目已删除时保留现存副本中的一条，不能把资产去没；显示的来源项目/原编号/原路径用保留条的。所有入口一致去重、计数按去重后算：第1步「从宇宙库选萌宠（N只）」计数与列表、资产步每卡「从宇宙库选」面板、资产步自动匹配复用提示、图片库。当前项目已复用过该资产时，去重后的那一条按别名（原件与各副本的 key）比对正确标记「已添加/已在本项目」不可重复选。选中复用时来源记录指向保留条/最初原件，不形成副本的副本链；复制仍是真复制、源项目删除不影响本项目。只在宇宙库聚合展示层去重，不删任何项目里的图片，旧项目内容不回改。
-- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.6.1（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.6.1.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
+- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.7.0（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.7.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间：
 
@@ -1181,11 +1181,11 @@ const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频�
 
 interface Slot { status: "loading" | "ok" | "fail"; image: Img | null; error: string | null }
 
-const btnCls = "rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[13px]";
-const btnAccent = "rounded-md bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--on-accent)] disabled:opacity-50";
+const btnCls = "rounded-full border border-[rgba(242,239,230,0.35)] bg-transparent px-4 py-2 text-[13px] text-[var(--text)] disabled:opacity-40";
+const btnAccent = "rounded-full bg-[var(--accent)] px-5 py-2 text-[13px] font-semibold text-[var(--on-accent)] disabled:opacity-40";
 const btnDark = "rounded-md bg-[var(--text)] px-4 py-2 text-[13px] font-medium text-[var(--paper)] disabled:opacity-50";
-const inputCls = "w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[14px]";
-const labelCls = "text-[12px] font-medium text-[var(--dim)]";
+const inputCls = "w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[14px] text-[var(--text)]";
+const labelCls = "text-[12px] font-medium tracking-[0.14em] text-[var(--dim)]";
 
 /** 高度随内容自适应的文本框：全文直接可见，不在框内滚动。 */
 function AutoGrowTextarea({ label, value, onChange, placeholder = "" }: {
@@ -4251,13 +4251,13 @@ export function App() {
               if (!img) return null;
               const selected = opts.selectedId === id;
               return (
-                <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[rgba(242,239,230,0.55)]" : "border-[var(--border)]"}`}>
                   <button type="button" aria-label="查看大图" className="block w-full" onClick={() => setLightbox(img)}>
                     <img src={img.url} alt={img.filename} className="aspect-[3/4] w-full object-cover" />
                   </button>
                   <div className="p-2">
                     <button type="button" aria-label={opts.selectLabel} disabled={selected}
-                      className={`mt-1.5 w-full rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)]"}`}
+                      className={`mt-1.5 w-full rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--text)] text-[var(--bg)]" : "bg-[var(--surface)]"}`}
                       onClick={() => opts.onSelect(id)}>
                       {selected ? "已选定" : opts.selectLabel}
                     </button>
@@ -4369,19 +4369,19 @@ export function App() {
             <p className={labelCls}>项目档位（切换不会触发生成，已有内容保留）</p>
             <div className="mt-1 grid grid-cols-1 gap-2" role="group" aria-label="项目档位">
               <button type="button" aria-label="项目档位：经典萌宠短视频" aria-pressed={classic}
-                className={`rounded-md border p-3 text-left ${classic ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                className={`rounded-md border p-3 text-left ${classic ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                 onClick={() => { if (!classic) patch({ formatProfile: "classic", aspectRatio: "9:16", targetDuration: 30 }); }}>
                 <span className="serif block text-[15px] font-semibold">经典萌宠短视频{classic ? " · 当前" : ""}</span>
                 <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">9:16竖屏 · 约30秒 · 明亮整洁 · 长镜 · 无声后期配</span>
               </button>
               <button type="button" aria-label="项目档位：单人生活档" aria-pressed={solo}
-                className={`rounded-md border p-3 text-left ${solo ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                className={`rounded-md border p-3 text-left ${solo ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                 onClick={() => { if (!solo) patch({ formatProfile: "solo-life", aspectRatio: "16:9", targetDuration: 90 }); }}>
                 <span className="serif block text-[15px] font-semibold">单人生活档{solo ? " · 当前" : ""}</span>
                 <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">默认16:9横屏 · 约60–120秒 · 明亮精致生活实拍 · 自己碎碎念+画外音 · 食物道具插入镜</span>
               </button>
               <button type="button" aria-label="项目档位：职业对白短剧" aria-pressed={drama}
-                className={`rounded-md border p-3 text-left ${drama ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                className={`rounded-md border p-3 text-left ${drama ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                 onClick={() => { if (!drama) patch({ formatProfile: "dialogue-drama", aspectRatio: "16:9", targetDuration: 90 }); }}>
                 <span className="serif block text-[15px] font-semibold">职业对白短剧{drama ? " · 当前" : ""}</span>
                 <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">默认16:9横屏 · 约60–120秒 · 真实地点 · 对白推进 · 伏笔回收</span>
@@ -4393,7 +4393,7 @@ export function App() {
                   <span className={`${labelCls} shrink-0`}>画幅</span>
                   {(["16:9", "9:16"] as AspectRatio[]).map((a) => (
                     <button key={a} type="button" aria-label={`画幅 ${a}${a === "16:9" ? "横屏" : "竖屏"}`} aria-pressed={proj.aspectRatio === a}
-                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.aspectRatio === a ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.aspectRatio === a ? "bg-[var(--text)] text-[var(--bg)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
                       onClick={() => patch({ aspectRatio: a })}>
                       {a}{a === "16:9" ? " 横屏" : " 竖屏"}
                     </button>
@@ -4403,7 +4403,7 @@ export function App() {
                   <span className={`${labelCls} shrink-0`}>目标时长</span>
                   {[60, 90, 120].map((d) => (
                     <button key={d} type="button" aria-label={`目标时长约${d}秒`} aria-pressed={proj.targetDuration === d}
-                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.targetDuration === d ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.targetDuration === d ? "bg-[var(--text)] text-[var(--bg)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
                       onClick={() => patch({ targetDuration: d })}>
                       约{d}秒
                     </button>
@@ -4417,12 +4417,12 @@ export function App() {
           </div>
           <div className="grid grid-cols-2 gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] p-1" role="group" aria-label="主题路线">
             <button type="button" aria-label="路线：我自己想主题" aria-pressed={route === "manual"}
-              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "manual" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
+              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "manual" ? "bg-[var(--text)] text-[var(--bg)]" : "text-[var(--dim)]"}`}
               onClick={() => { if (route !== "manual") { patch({ topicRoute: "manual" }); setInspireHint(""); } }}>
               我自己想主题
             </button>
             <button type="button" aria-label="路线：没灵感，AI帮我想" aria-pressed={route === "inspire"}
-              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "inspire" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
+              className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "inspire" ? "bg-[var(--text)] text-[var(--bg)]" : "text-[var(--dim)]"}`}
               onClick={() => { if (route !== "inspire") { patch({ topicRoute: "inspire" }); setInspireHint(""); } }}>
               没灵感，AI帮我想
             </button>
@@ -4445,14 +4445,14 @@ export function App() {
                 <div className="space-y-2">
                   {aiOptions.map((o, i) => (
                     <button key={i} type="button" aria-label={`选方向${i + 1}`} aria-pressed={proj.topic === o.topic}
-                      className={`w-full rounded-md border p-3 text-left ${proj.topic === o.topic ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                      className={`w-full rounded-md border p-3 text-left ${proj.topic === o.topic ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                       onClick={() => patch({ topic: o.topic, hook: o.hook,
                         ...(solo && soloEngineOf(o.soloEngine) ? { soloEngine: { primary: o.soloEngine, secondary: soloEngineOf(o.soloEngineSecondary) && o.soloEngineSecondary !== o.soloEngine ? o.soloEngineSecondary : "", locked: proj.soloEngine.locked } } : {}) })}>
                       <p className="serif text-[15px] font-semibold">{o.topic}{i === 0 ? " · 推荐" : ""}{proj.topic === o.topic ? " · 已选" : ""}</p>
                       <p className="mt-1 text-[13px] text-[var(--dim)]">钩子：{o.hook}</p>
                       <p className="mt-0.5 text-[13px] text-[var(--dim)]">剧情梗概：{o.script}</p>
                       {solo && soloEngineOf(o.soloEngine) && (
-                        <p className="mt-0.5 text-[12px] text-[var(--accent)]">结构引擎：{soloEngineName(o.soloEngine)}{o.soloEngineSecondary ? ` + ${soloEngineName(o.soloEngineSecondary)}` : ""}</p>
+                        <p className="mt-0.5 text-[12px] text-[var(--text)]">结构引擎：{soloEngineName(o.soloEngine)}{o.soloEngineSecondary ? ` + ${soloEngineName(o.soloEngineSecondary)}` : ""}</p>
                       )}
                     </button>
                   ))}
@@ -4477,7 +4477,7 @@ export function App() {
                   {[{ name: "随机", desc: solo ? "生活方向混搭出 3 个" : "13 个方向混搭出 3 个" }, ...DIRECTIONS.filter((d) => !solo || d.name !== "双宠互动")].map((d) => (
                     <button key={d.name} type="button" aria-label={`灵感方向 ${d.name}`} aria-pressed={inspireDir === d.name}
                       disabled={ideasBusy}
-                      className={`rounded-md border px-2.5 py-2 text-left ${inspireDir === d.name ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                      className={`rounded-md border px-2.5 py-2 text-left ${inspireDir === d.name ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                       onClick={() => {
                         // 点方向只选中高亮，不生成、不改已定主题的方向；
                         // 再点「AI帮我想」才开始想，方向在点卡时才存入项目。
@@ -4503,11 +4503,11 @@ export function App() {
                 {ideasBusy ? "AI 先联网搜热点，再想灵感…" : ideas ? "换一批" : "AI帮我想"}
               </button>
               {inspireHint && (
-                <p className="text-[12px] text-[var(--accent)]" role="status">{inspireHint}</p>
+                <p className="text-[12px] text-[var(--text)]" role="status">{inspireHint}</p>
               )}
               {ideasError && <p className="text-[12px] text-[var(--bad)]" role="alert">{ideasError}</p>}
               {hasTheme && (
-                <div className="rounded-md border border-[var(--accent)] bg-[var(--surface)] p-3" role="status" aria-label="已定主题">
+                <div className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--surface)] p-3" role="status" aria-label="已定主题">
                   <p className={labelCls}>已定主题{proj.direction ? ` · ${proj.direction}` : ""}{solo && soloEngineOf(proj.soloEngine.primary) ? ` · 引擎：${soloEngineName(proj.soloEngine.primary)}${proj.soloEngine.secondary ? `+${soloEngineName(proj.soloEngine.secondary)}` : ""}` : ""}</p>
                   <p className="serif mt-1 text-[15px] font-semibold leading-6">{proj.idea.trim()}</p>
                   {proj.hook.trim() && <p className="mt-0.5 text-[12px] leading-5 text-[var(--dim)]">钩子：{proj.hook.trim()}</p>}
@@ -4533,7 +4533,7 @@ export function App() {
                       || (proj.idea.trim() === idea.theme.trim() && proj.direction === idea.direction);
                     return (
                       <button key={idea.title} type="button" aria-label={`选灵感 ${idea.title}`} aria-pressed={selected}
-                        className={`w-full rounded-md border p-3 text-left ${selected ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                        className={`w-full rounded-md border p-3 text-left ${selected ? "border-[rgba(242,239,230,0.55)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
                         onClick={() => {
                           // 点卡即定主题：主题/方向/选题/钩子一次定好，
                           // 直接下一步剧本，不再走 AI想象 二次生成。
@@ -4547,13 +4547,13 @@ export function App() {
                         }}>
                         <span className="flex items-baseline justify-between gap-2">
                           <span className="serif text-[15px] font-semibold">{idea.title}</span>
-                          <span className="shrink-0 text-[11px] text-[var(--accent)]">{idea.direction}{solo && soloEngineOf(idea.soloEngine) ? ` · 引擎：${soloEngineName(idea.soloEngine)}${idea.soloEngineSecondary ? `+${soloEngineName(idea.soloEngineSecondary)}` : ""}` : ""}{selected ? " · 已选" : ""}</span>
+                          <span className="shrink-0 text-[11px] text-[var(--text)]">{idea.direction}{solo && soloEngineOf(idea.soloEngine) ? ` · 引擎：${soloEngineName(idea.soloEngine)}${idea.soloEngineSecondary ? `+${soloEngineName(idea.soloEngineSecondary)}` : ""}` : ""}{selected ? " · 已选" : ""}</span>
                         </span>
                         <span className="mt-1 block text-[13px] leading-5">{idea.theme}</span>
                         <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">钩子：{idea.hook}</span>
                         <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">为什么容易火：{idea.why}</span>
                         <span className="mt-1 block text-[11px] text-[var(--faint)]">建议时长 {idea.duration} · 制作难度 {idea.difficulty}</span>
-                        {idea.basis && <span className="mt-0.5 block text-[11px] leading-4 text-[var(--accent)]">依据：{idea.basis}</span>}
+                        {idea.basis && <span className="mt-0.5 block text-[11px] leading-4 text-[var(--text)]">依据：{idea.basis}</span>}
                       </button>
                     );
                   })}
@@ -4574,7 +4574,7 @@ export function App() {
       return (
         <div className="space-y-4">
           {aiBusy === "script" ? (
-            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-4" role="status" aria-label="剧本生成中">
+            <div className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-4" role="status" aria-label="剧本生成中">
               <p className="serif text-[15px] font-semibold">AI 正在写这个故事…</p>
               <p className="mt-1 text-[13px] text-[var(--dim)]">一段话讲清起因、经过、转折和结尾；镜头、字幕这些细节后面分镜步再拆，稍等一下。</p>
             </div>
@@ -4623,7 +4623,7 @@ export function App() {
                     : "还没定引擎：生成剧本时 AI 按主题从15种引擎里选1个主引擎+至多1个副引擎，不硬套「小欲望仪式」。"}
               </p>
               {hasScript && soloFixedChainHit(proj.script) && proj.soloEngine.primary !== "small-desire" && (
-                <p className="text-[12px] leading-5 text-[var(--accent)]" role="status">
+                <p className="text-[12px] leading-5 text-[var(--text)]" role="status">
                   提醒：这段剧本明显套了「采购→回家→吃饭→洗碗/代价」固定链，但本集引擎不是「小欲望仪式」。手写内容不拦；想换个拍法可改引擎后点重新生成。
                 </p>
               )}
@@ -4636,7 +4636,7 @@ export function App() {
             <p className="text-[12px] text-[var(--dim)]">先回上一步把主题定下来，AI 才能写故事。</p>
           )}
           {scriptPreview && (
-            <div className="space-y-2 rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+            <div className="space-y-2 rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-3">
               <p className="serif text-[15px] font-semibold">新故事预览（还没应用）</p>
               <pre className="whitespace-pre-wrap text-[13px] leading-relaxed">{scriptPreview.script}</pre>
               {isDialogueProfile(proj) && (
@@ -4766,7 +4766,7 @@ export function App() {
             下一步资产锁定和后面的分镜拆解都依据剧本+这份想象稿，改想象稿下游会标过期。
           </p>
           {aiBusy === "vision" ? (
-            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-4" role="status" aria-label="成片想象生成中">
+            <div className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-4" role="status" aria-label="成片想象生成中">
               <p className="serif text-[15px] font-semibold">AI 正在想象成片…</p>
               <p className="mt-1 text-[13px] text-[var(--dim)]">想象做好后的视频从头到尾的样子，稍等一下。</p>
             </div>
@@ -4784,7 +4784,7 @@ export function App() {
             <p className="text-[12px] text-[var(--dim)]">先回上一步把剧本定下来，AI 才能想象成片。</p>
           )}
           {visionPreview && (
-            <div className="space-y-2 rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+            <div className="space-y-2 rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-3">
               <p className="serif text-[15px] font-semibold">新想象稿预览（还没应用）</p>
               <pre className="whitespace-pre-wrap text-[13px] leading-relaxed">{visionPreview.vision}</pre>
               <div className="flex gap-2">
@@ -4824,7 +4824,7 @@ export function App() {
           {!proj.vision.trim() && (
             <p className="text-[12px] leading-5 text-[var(--bad)]">
               还没有成片想象稿——先回第4步成片想象把成片想象出来，分镜按想象稿拆才统一。
-              <button type="button" aria-label="去成片想象步" className="ml-1 text-[var(--accent)] underline" onClick={() => goStep(4)}>去第4步</button>
+              <button type="button" aria-label="去成片想象步" className="ml-1 text-[var(--text)] underline" onClick={() => goStep(4)}>去第4步</button>
             </p>
           )}
           {visionStale && (
@@ -4961,14 +4961,14 @@ export function App() {
       return (
         <div className="space-y-3">
           {isSoloLifeProfile(proj) && (
-            <p className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3 text-[13px] leading-5">
+            <p className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-3 text-[13px] leading-5">
               单人生活档资产：按场景类型定风格——家里明亮奶油，超市/街道/餐馆按场所本身干净明亮生成、不硬塞奶油家具；
               角色/道具中性干净背景，标志色配饰贯穿全片，招牌/包装等剧情文字写进每张卡的「穿戴/文字锁定说明」、不可镜像乱码。
               干净分离不变：场景无主角、道具单件、角色单独。
             </p>
           )}
           {isDramaProfile(proj) && (
-            <p className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3 text-[13px] leading-5">
+            <p className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-3 text-[13px] leading-5">
               职业对白短剧档资产：场景按真实地点生成（生活痕迹与适度磨损保留、不洗成样板间），
               角色做穿戴版三视图（职业装/帽子/背带/随身箱包正侧背一致），招牌/箱体 Logo 等剧情文字
               写进每张卡的「穿戴/文字锁定说明」、不可镜像乱码。干净分离不变：场景无主角、道具单件、角色单独。
@@ -4986,13 +4986,13 @@ export function App() {
             全部锁定后，在页面最后保存/导出，再下一步拆分镜。
           </p>
           {aiBusy === "extract" && (
-            <p className="text-[13px] text-[var(--accent)]">AI 正在依据剧本+想象稿分析角色/场景/道具…</p>
+            <p className="text-[13px] text-[var(--text)]">AI 正在依据剧本+想象稿分析角色/场景/道具…</p>
           )}
           {reuseChecking && universeAssets.length > 0 && (
-            <p className="text-[13px] text-[var(--accent)]">正在检查之前的资产有没有可复用的…</p>
+            <p className="text-[13px] text-[var(--text)]">正在检查之前的资产有没有可复用的…</p>
           )}
           {reusableAssets.length > 0 && (
-            <div className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
+            <div className="rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--paper)] p-3">
               <p className="serif text-[15px] font-semibold">发现可复用资产（{reusableAssets.length} 项）</p>
               <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">
                 {reusableAssets.map((x) => `「${x.a.name}」可复用《${x.matches[0]!.uni.projectTitle}》的 ${x.matches[0]!.uni.code}「${x.matches[0]!.uni.name}」`).join("；")}。
@@ -5059,7 +5059,7 @@ export function App() {
                     onClick={() => patch({ assets: proj.assets.filter((a) => a.id !== asset.id) })}>删</button>
                 </div>
                 {reuseMatches.length > 0 && (
-                  <div className="mt-2 rounded-md border border-[var(--accent)] bg-[var(--surface)] p-2.5">
+                  <div className="mt-2 rounded-md border border-[rgba(242,239,230,0.55)] bg-[var(--surface)] p-2.5">
                     <p className="text-[13px] font-semibold">发现可复用资产</p>
                     <p className="mt-0.5 text-[11px] leading-4 text-[var(--dim)]">
                       之前锁定的同一{asset.kind}可以直接复用，保持宇宙一致；选了并确认才复制进本项目，不会自动套用。
@@ -5080,7 +5080,7 @@ export function App() {
                             </p>
                             <p className="break-all text-[10px] leading-4 text-[var(--faint)]">原文件：{m.uni.sourcePath}</p>
                             <button type="button" aria-label={`复用 ${m.uni.name} 到 ${asset.name}`}
-                              className={`${btnAccent} mt-1.5 px-3 py-1.5 text-[12px]`}
+                              className={`${btnCls} mt-1.5 px-3 py-1.5 text-[12px]`}
                               disabled={reuseBusyKey !== null}
                               onClick={() => askReuseAsset(asset, m.uni)}>
                               {reuseBusyKey === m.uni.key ? "复制中…" : "复用这个"}
@@ -5119,16 +5119,16 @@ export function App() {
                     return <p className="mt-1 text-[11px] text-[var(--ok)]">✓ 已存入助手电脑</p>;
                   }
                   if (prog && (prog.status === "落盘中" || prog.status === "上传中" || prog.status === "等待")) {
-                    return <p className="mt-1 text-[11px] text-[var(--accent)]">后台保存中：{prog.status}{prog.note ? `（${prog.note}）` : ""}…</p>;
+                    return <p className="mt-1 text-[11px] text-[var(--text)]">后台保存中：{prog.status}{prog.note ? `（${prog.note}）` : ""}…</p>;
                   }
                   if (prog?.status === "失败") {
                     return <p className="mt-1 text-[11px] text-[var(--bad)]">保存失败{prog.note ? `：${prog.note}` : ""}，到页面最后再点一次补存</p>;
                   }
-                  return <p className="mt-1 text-[11px] text-[var(--accent)]">待存：锁定后会自动后台存入助手电脑</p>;
+                  return <p className="mt-1 text-[11px] text-[var(--text)]">待存：锁定后会自动后台存入助手电脑</p>;
                 })()}
                 <div className="mt-2 flex gap-2">
                   <button type="button" aria-label={`AI生成${asset.name}资产图`}
-                    className="min-w-0 flex-1 whitespace-nowrap rounded-md bg-[var(--accent)] px-1.5 py-2 text-[12px] font-medium text-[var(--on-accent)] disabled:opacity-50"
+                    className="min-w-0 flex-1 whitespace-nowrap rounded-full bg-[var(--text)] px-1.5 py-2 text-[12px] font-semibold text-[var(--bg)] disabled:opacity-50"
                     disabled={genBusyKeys.has(genKey) || batchGen !== null} onClick={() => askGenerateAsset(asset)}>
                     {genBusyKeys.has(genKey)
                       ? batchGen ? "生成中…" : `生成中 ${genElapsed}秒…`
@@ -5163,7 +5163,7 @@ export function App() {
                     placeholder={asset.kind === "场景" ? "增强提示词：想要的样子/改哪里，如：换成黄昏暖光、加一扇落地窗" : asset.kind === "角色" ? "增强提示词：想要的样子/改哪里，如：背景换成浅粉色、光线更柔和" : "增强提示词：想要的样子/改哪里，如：换成红色、材质改成木头"}
                     onChange={(e) => updateAsset(asset.id, { enhancePrompt: e.target.value })} />
                   <button type="button" aria-label={`按增强词生成${asset.name || code}`}
-                    className="shrink-0 whitespace-nowrap rounded-md border border-[var(--accent)] px-3 py-2 text-[12px] font-medium text-[var(--accent)] disabled:opacity-50"
+                    className="shrink-0 whitespace-nowrap rounded-md border border-[rgba(242,239,230,0.55)] px-3 py-2 text-[12px] font-medium text-[var(--text)] disabled:opacity-50"
                     disabled={!asset.enhancePrompt.trim() || enhancingId !== null || genBusyKeys.has(genKey) || batchGen !== null}
                     onClick={() => void generateAssetEnhanced(asset)}>
                     {enhancingId === asset.id ? "AI 融合中…" : genBusyKeys.has(genKey) ? "生成中…" : "按增强词生成2张"}
@@ -5253,7 +5253,7 @@ export function App() {
                   <span>{saveProgress.items.filter((i) => i.status === "已存").length}/{saveProgress.items.length} 张</span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
-                  <div className="h-full rounded-full bg-[var(--accent)] transition-all duration-500"
+                  <div className="h-full rounded-full bg-[var(--text)] transition-all duration-500"
                     style={{ width: `${Math.round(saveProgress.items.filter((i) => i.status === "已存").length / saveProgress.items.length * 100)}%` }} />
                 </div>
                 <ul className="space-y-0.5">
@@ -5261,7 +5261,7 @@ export function App() {
                     <li key={i.code} className="flex items-baseline justify-between gap-2 text-[12px]">
                       <span className="min-w-0 truncate">{i.code} {i.name}</span>
                       <span className={i.status === "已存" ? "shrink-0 text-[var(--ok)]"
-                        : i.status === "失败" ? "shrink-0 text-[var(--bad)]" : "shrink-0 text-[var(--accent)]"}>
+                        : i.status === "失败" ? "shrink-0 text-[var(--bad)]" : "shrink-0 text-[var(--text)]"}>
                         {i.status === "已存" ? "✓ 已存" : i.status}{i.note && i.status !== "已存" ? `（${i.note}）` : ""}
                       </span>
                     </li>
@@ -5380,7 +5380,7 @@ export function App() {
                   {code} {done ? "已保存为" : "选定后助手保存为"}：{keyframePathOf(shot, i)}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <button type="button" aria-label={`复制镜${i + 1}分镜图生成提示词`} className={btnAccent}
+                  <button type="button" aria-label={`复制镜${i + 1}分镜图生成提示词`} className={btnCls}
                     disabled={!freezeMomentOf(shot)}
                     onClick={() => void copyKeyframePrompt(shot, i)}>
                     {!freezeMomentOf(shot)
@@ -5505,7 +5505,7 @@ export function App() {
                   <pre className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--dim)]">{groupTaskText(g.group)}</pre>
                 </details>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <button type="button" aria-label={`复制第${g.group}组任务包`} className={btnAccent}
+                  <button type="button" aria-label={`复制第${g.group}组任务包`} className={btnCls}
                     disabled={errors.length > 0}
                     onClick={() => void copyGroupTask(g.group)}>
                     {errors.length > 0 ? "先修一致性问题再复制" : videoStale(g.group) ? "重新复制任务包（旧包已过期）" : "一键复制任务包"}
@@ -5631,7 +5631,7 @@ export function App() {
                 // kind=generated 是旧版空间内生成的（没带参考像素），如实标注，不标一致/推荐。
                 const legacy = img.kind === "generated";
                 return (
-                  <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                  <div key={id} className={`overflow-hidden rounded-md border ${selected ? "border-[rgba(242,239,230,0.55)]" : "border-[var(--border)]"}`}>
                     <button type="button" aria-label="查看封面候选大图" className="block w-full" onClick={() => setLightbox(img)}>
                       <img src={img.url} alt="封面候选" className="aspect-[3/4] w-full object-cover" />
                     </button>
@@ -5641,7 +5641,7 @@ export function App() {
                       </p>
                       <div className="mt-1.5 flex gap-1.5">
                         <button type="button" aria-label="选为封面" disabled={selected}
-                          className={`flex-1 rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)]"}`}
+                          className={`flex-1 rounded-md py-1.5 text-[12px] ${selected ? "bg-[var(--text)] text-[var(--bg)]" : "bg-[var(--surface)]"}`}
                           onClick={() => { patch({ coverImageId: id }); showToast("已设为封面，导出整包会打包 cover/cover.png"); }}>
                           {selected ? "已选定" : "选为封面"}
                         </button>
@@ -5668,7 +5668,7 @@ export function App() {
                 <span className={c.ok ? "text-[var(--ok)]" : "text-[var(--bad)]"}>{c.ok ? "✓" : "✗"}</span>
                 <span className="flex-1">{c.label}</span>
                 {!c.ok && c.step !== 8 && (
-                  <button type="button" aria-label={`去改 ${c.label}`} className="text-[12px] text-[var(--accent)]" onClick={() => goStep(c.step)}>去改</button>
+                  <button type="button" aria-label={`去改 ${c.label}`} className="text-[12px] text-[var(--text)]" onClick={() => goStep(c.step)}>去改</button>
                 )}
               </div>
             ))}
@@ -5733,7 +5733,7 @@ export function App() {
                     </ul>
                   </>
                 )}
-                {exporting && <p className="mt-2 text-[12px] text-[var(--accent)]" role="status">{exporting}</p>}
+                {exporting && <p className="mt-2 text-[12px] text-[var(--text)]" role="status">{exporting}</p>}
                 <div className="mt-3 flex gap-2">
                   <button type="button" aria-label="确认导出整包zip" className={`${btnAccent} flex-1 py-3`}
                     disabled={exporting !== null} onClick={() => void exportZip()}>
@@ -5759,17 +5759,24 @@ export function App() {
   const projects = state.data?.projects ?? [];
 
   const homeView = (
-    <div className="space-y-5">
+    <div className="space-y-8 pt-2">
+      <div className="rise flex items-baseline justify-between border-b border-[var(--border)] pb-4">
+        <span className="meta text-[var(--dim)]">萌宠流水线</span>
+        <span className="meta text-[var(--faint)]">v{APP_VERSION}</span>
+      </div>
       <div>
-        <h1 className="serif text-[22px] font-semibold leading-8">抖音萌宠视频流水线</h1>
-        <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+        <h1 className="serif text-[42px] leading-[1.08]">
+          <span className="rise block">抖音萌宠</span>
+          <span className="rise rise-1 block">视频<span className="text-[var(--accent)]">流水线</span></span>
+        </h1>
+        <p className="rise rise-2 mt-4 max-w-xl text-[14px] leading-6 text-[var(--dim)]">
           选萌宠三视图，说一句主题，一步一步带你做完一条。第2步三档可选：经典萌宠短视频、单人生活档（横屏长片、明亮精致生活实拍、碎碎念+短镜插入），或职业对白短剧（横屏、对白推进、伏笔回收）。
         </p>
       </div>
-      <div>
-        <button type="button" aria-label="新建项目" className={`${btnAccent} w-full py-3.5 text-[15px]`}
+      <div className="rise rise-3">
+        <button type="button" aria-label="新建项目" className={`${btnAccent} w-full py-4 text-[15px] sm:w-auto sm:px-10`}
           onClick={() => void startNew()}>
-          新建项目
+          新建项目 →
         </button>
         <p className="mt-2 text-[12px] leading-5 text-[var(--dim)]">
           点新建先选萌宠三视图（上传或从宇宙库选，也可以跳过），下一步再说主题——没灵感的话，那里有 AI 帮你想。
@@ -5807,7 +5814,7 @@ export function App() {
           设置
         </button>
       </div>
-      <p className="text-center text-[11px] text-[var(--faint)]">抖音萌宠视频流水线 v{APP_VERSION}</p>
+      <p className="meta border-t border-[var(--border)] pt-4 text-center text-[var(--faint)]">抖音萌宠视频流水线 v{APP_VERSION}</p>
     </div>
   );
 
@@ -5815,7 +5822,7 @@ export function App() {
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <button type="button" aria-label="返回首页" className={btnCls} onClick={() => setView(proj ? "wizard" : "home")}>← 返回</button>
-        <h2 className="serif text-[18px] font-semibold">图片库</h2>
+        <h2 className="serif text-[26px]">图片库</h2>
         <span className="text-[12px] text-[var(--dim)]">只保留资产锁定的图片（{lockedLibrary.length}）</span>
       </div>
       {lockedLibrary.length === 0 && (
@@ -5864,7 +5871,7 @@ export function App() {
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <button type="button" aria-label="返回" className={btnCls} onClick={() => setView(proj ? "wizard" : "home")}>← 返回</button>
-        <h2 className="serif text-[18px] font-semibold">设置</h2>
+        <h2 className="serif text-[26px]">设置</h2>
       </div>
       <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
         <p className="text-[14px] font-medium">拿去其他 Muse 用</p>
@@ -5904,7 +5911,7 @@ export function App() {
   );
 
   return (
-    <div id="space-scroll" className="mx-auto h-dvh-safe w-full max-w-2xl overflow-y-auto px-4 pb-40 pt-4">
+    <div id="space-scroll" className="mx-auto h-dvh-safe w-full max-w-[880px] overflow-y-auto px-5 pb-40 pt-5 md:px-10">
       <input ref={fileInputRef} type="file" className="hidden" aria-label="选择文件"
         onChange={(e) => void onFiles(e.target.files)} />
 
@@ -5944,30 +5951,31 @@ export function App() {
               const active = proj.step === n;
               return (
                 <button key={name} type="button" aria-label={`第${n}步 ${name}`}
-                  className={`shrink-0 rounded-md px-2.5 py-1.5 text-[12px] ${active ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12px] tracking-[0.08em] ${active ? "font-semibold text-[var(--text)]" : "text-[var(--dim)]"}`}
                   onClick={() => goStep(n)}>
+                  {active && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
                   {stepDone(n) && !active ? "✓ " : `${n}.`}{name}
                 </button>
               );
             })}
           </div>
-          <p className="mt-3 text-[12px] text-[var(--dim)]">
+          <p className="meta mt-5 text-[var(--dim)]">
             第 {proj.step} 步 / 共 9 步 · {isDialogueProfile(proj) ? `${profileLabelOf(proj)} · ${proj.aspectRatio} · 约${proj.targetDuration}秒` : "经典萌宠短视频 · 9:16"}
           </p>
-          <h2 className="serif mt-0.5 text-[20px] font-semibold">{STEPS[proj.step - 1]}</h2>
-          <p className="mt-1 text-[13px] text-[var(--dim)]">{stepGuideFor(proj)}</p>
+          <h2 className="serif rise mt-1 text-[32px] leading-[1.1]">{STEPS[proj.step - 1]}</h2>
+          <p className="mt-2 max-w-xl text-[13px] leading-6 text-[var(--dim)]">{stepGuideFor(proj)}</p>
 
           <div className="mt-4">{renderStep()}</div>
 
           <div className="fixed inset-x-0 bottom-0 border-t border-[var(--border)] bg-[var(--bg)] pb-safe">
-            <div className="mx-auto flex w-full max-w-2xl gap-2 px-4 py-3">
+            <div className="mx-auto flex w-full max-w-[880px] gap-3 px-5 py-3 md:px-10">
               <button type="button" aria-label="上一步" className={`${btnCls} flex-1 py-3`}
                 disabled={proj.step <= 1} onClick={() => goStep(proj.step - 1)}>
                 上一步
               </button>
               <button type="button" aria-label="下一步" className={`${btnAccent} flex-[2] py-3`}
                 disabled={proj.step >= 9} onClick={() => goStep(proj.step + 1)}>
-                {proj.step >= 9 ? "已是最后一步" : `下一步：${STEPS[proj.step]}`}
+                {proj.step >= 9 ? "已是最后一步" : `下一步：${STEPS[proj.step]} →`}
               </button>
             </div>
           </div>
@@ -5977,7 +5985,7 @@ export function App() {
       <div className="h-28" aria-hidden="true" />
       {toast && (
         <div className="fixed inset-x-0 bottom-24 z-40 flex justify-center px-4">
-          <p className="rounded-md bg-[var(--text)] px-4 py-2 text-[13px] text-[var(--paper)]">{toast}</p>
+          <p className="rounded-full bg-[var(--text)] px-5 py-2.5 text-[13px] font-medium text-[var(--bg)]">{toast}</p>
         </div>
       )}
 
@@ -5990,7 +5998,7 @@ export function App() {
           && !universeAlreadyInProject(u, proj.assets, projectId, imagesById));
         return (
           <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="从萌宠宇宙库选萌宠">
-            <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-lg bg-[var(--bg)]">
+            <div className="flex max-h-[92dvh] w-full max-w-[880px] flex-col rounded-t-[24px] border-t border-[var(--border)] bg-[var(--bg)]">
               <div className="border-b border-[var(--border)] px-4 pb-3 pt-4">
                 <div className="flex items-center gap-2">
                   <h3 className="serif flex-1 text-[18px] font-semibold">从宇宙库选萌宠（{universePets.length}只）</h3>
@@ -6027,7 +6035,7 @@ export function App() {
                       const selected = petUniversePicked.includes(uni.key) && !already;
                       return (
                         <div key={uni.key}
-                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[rgba(242,239,230,0.55)]" : "border-[var(--border)]"}`}>
                           <button type="button"
                             aria-label={already ? `萌宠 ${uni.name} 已添加` : selected ? `取消选择萌宠 ${uni.name}` : `选择萌宠 ${uni.name}`}
                             aria-pressed={selected}
@@ -6038,7 +6046,7 @@ export function App() {
                             <img src={uni.img.url} alt={`${uni.name}三视图`}
                               className={`aspect-[4/3] w-full object-cover ${already ? "opacity-50" : ""}`} />
                             <span aria-hidden="true"
-                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
+                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--text)] text-[var(--bg)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
                               ✓
                             </span>
                             {already && (
@@ -6052,7 +6060,7 @@ export function App() {
                             <p className="text-[13px] font-medium leading-5">{uni.name}<span className="ml-1 whitespace-nowrap text-[11px] font-normal text-[var(--dim)]">{uni.code}</span></p>
                             <p className="text-[11px] leading-4 text-[var(--dim)]">来自《{uni.projectTitle}》（p{uni.projectId}）</p>
                             <button type="button" aria-label={`查看大图 ${uni.name}`}
-                              className="text-[11px] text-[var(--accent)] underline"
+                              className="text-[11px] text-[var(--text)] underline"
                               onClick={() => setLightbox(uni.img)}>看大图</button>
                           </div>
                         </div>
@@ -6093,7 +6101,7 @@ export function App() {
         const sameKindCount = universeAssets.filter((u) => u.kind === target.kind).length;
         return (
           <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="萌宠宇宙资产库">
-            <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-lg bg-[var(--bg)]">
+            <div className="flex max-h-[92dvh] w-full max-w-[880px] flex-col rounded-t-[24px] border-t border-[var(--border)] bg-[var(--bg)]">
               <div className="border-b border-[var(--border)] px-4 pb-3 pt-4">
                 <div className="flex items-center gap-2">
                   <h3 className="serif flex-1 text-[18px] font-semibold">萌宠宇宙资产库（{universeAssets.length}件）</h3>
@@ -6115,7 +6123,7 @@ export function App() {
                     const active = universeFilter === kind;
                     return (
                       <button key={kind} type="button" aria-label={`筛选${kind}资产`} aria-pressed={active}
-                        className={`flex-1 rounded-md px-2 py-2 text-[13px] ${active ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)] text-[var(--dim)]"}`}
+                        className={`flex-1 rounded-md px-2 py-2 text-[13px] ${active ? "bg-[var(--text)] font-medium text-[var(--bg)]" : "border border-[var(--border)] bg-[var(--paper)] text-[var(--dim)]"}`}
                         onClick={() => setUniverseFilter(kind)}>
                         {kind}（{count}）
                       </button>
@@ -6147,7 +6155,7 @@ export function App() {
                       const selected = picked?.key === uni.key;
                       return (
                         <div key={uni.key}
-                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[var(--accent)]" : "border-[var(--border)]"}`}>
+                          className={`overflow-hidden rounded-md border bg-[var(--paper)] ${selected ? "border-2 border-[rgba(242,239,230,0.55)]" : "border-[var(--border)]"}`}>
                           <button type="button"
                             aria-label={already ? `宇宙资产 ${uni.name} 已在本项目` : selected ? `取消选择宇宙资产 ${uni.name}` : `选择宇宙资产 ${uni.name}`}
                             aria-pressed={selected}
@@ -6157,7 +6165,7 @@ export function App() {
                             <img src={uni.img.url} alt={`${uni.kind} ${uni.name}`}
                               className={`aspect-[4/3] w-full object-cover ${already ? "opacity-50" : ""}`} />
                             <span aria-hidden="true"
-                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
+                              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[14px] font-semibold ${selected ? "bg-[var(--text)] text-[var(--bg)]" : "border border-[var(--border)] bg-[var(--paper)]/90 text-transparent"}`}>
                               ✓
                             </span>
                             {already && (
@@ -6171,7 +6179,7 @@ export function App() {
                             <p className="text-[13px] font-medium leading-5">{uni.code}「{uni.name}」<span className="ml-1 whitespace-nowrap text-[11px] font-normal text-[var(--dim)]">{uni.kind}</span></p>
                             <p className="text-[11px] leading-4 text-[var(--dim)]">来自《{uni.projectTitle}》（p{uni.projectId}）</p>
                             <button type="button" aria-label={`查看大图 ${uni.name}`}
-                              className="text-[11px] text-[var(--accent)] underline"
+                              className="text-[11px] text-[var(--text)] underline"
                               onClick={() => setLightbox(uni.img)}>看大图</button>
                           </div>
                         </div>
