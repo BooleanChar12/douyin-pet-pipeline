@@ -21,10 +21,24 @@ const imageOut = z.object({
   description: z.string().nullable(),
   prompt: z.string().nullable(),
   createdAt: z.string(),
+  // 图片内容指纹（blob etag+字节数）：宇宙库聚合去重的兜底依据——
+  // 复用副本与原件字节一致时指纹相同。只给已锁定资产图计算，其余为 null。
+  contentTag: z.string().nullable(),
 });
 type ImageOut = z.infer<typeof imageOut>;
 
-async function toImageOut(ctx: Ctx, row: typeof schema.images.$inferSelect): Promise<ImageOut> {
+async function toImageOut(
+  ctx: Ctx,
+  row: typeof schema.images.$inferSelect,
+  withContentTag = false,
+): Promise<ImageOut> {
+  let contentTag: string | null = null;
+  if (withContentTag) {
+    try {
+      const meta = await ctx.blobs.head(row.blobKey);
+      if (meta) contentTag = `${meta.etag}:${meta.sizeBytes}`;
+    } catch { /* 指纹拿不到就靠复用来源链去重，不挡读图 */ }
+  }
   return {
     id: row.id,
     kind: row.kind,
@@ -38,6 +52,7 @@ async function toImageOut(ctx: Ctx, row: typeof schema.images.$inferSelect): Pro
     description: row.description,
     prompt: row.prompt,
     createdAt: row.createdAt.toISOString(),
+    contentTag,
   };
 }
 
@@ -218,7 +233,7 @@ async function generateOne(ctx: Ctx, input: GenerateInput, variation: number) {
     })
     .returning();
   if (!row) throw new Error("生成图保存失败");
-  return toImageOut(ctx, row);
+  return toImageOut(ctx, row, true);
 }
 
 /* 运镜方法（自写适配，方法论参考开源项目，只读审查、未复制代码/原文）：
@@ -757,12 +772,25 @@ export const Actions = {
         .from(schema.images)
         .orderBy(desc(schema.images.id))
         .limit(400);
-      const images = await Promise.all(imageRows.map((r) => toImageOut(ctx, r)));
       const projectRows = await db
         .select()
         .from(schema.projects)
         .orderBy(desc(schema.projects.updatedAt))
         .limit(100);
+      // 只给各项目已锁定的资产图算内容指纹（宇宙库去重兜底），
+      // 候选/历史图不算，避免每次读状态都逐张 head 全部图片。
+      const lockedImageIds = new Set<number>();
+      for (const row of projectRows) {
+        try {
+          const data = JSON.parse(row.dataJson) as { assets?: Array<{ imageId?: unknown }> };
+          for (const a of data.assets ?? []) {
+            if (typeof a.imageId === "number") lockedImageIds.add(a.imageId);
+          }
+        } catch { /* 单个项目数据坏了不挡整体读取 */ }
+      }
+      const images = await Promise.all(
+        imageRows.map((r) => toImageOut(ctx, r, lockedImageIds.has(r.id))),
+      );
       return {
         projects: projectRows.map((r) => ({
           id: r.id,
@@ -810,7 +838,7 @@ export const Actions = {
         .returning();
       if (!row) throw new Error("参考图保存失败");
       ctx.invalidateQueries();
-      return { image: await toImageOut(ctx, row) };
+      return { image: await toImageOut(ctx, row, true) };
     },
   }),
 

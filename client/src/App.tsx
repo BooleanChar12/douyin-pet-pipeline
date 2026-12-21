@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.5.1";
 
 /* 抖音萌宠视频流水线（通用版）
    选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
@@ -692,6 +692,41 @@ interface UniverseAsset {
   sourcePath: string;
   /** 本项目内已锁定资产作匹配源时，带它原本的复用来源（没有则 null）。 */
   reusedFrom?: ReuseSource | null;
+  /** 资产身份：沿复用来源链追溯到最初原件的 key（原件与它的全部
+   *  复用副本共享同一个 identity，宇宙库按它去重只显示一份）。 */
+  identity: string;
+  /** 同一资产在各项目里的全部 key（原件+各副本+各副本记的来源 key）：
+   *  「已在本项目」「不用复用」等标记按别名比对，去重保留哪条都不漏标。 */
+  aliases: string[];
+  /** 图片内容指纹（服务端 blob etag+字节数）：来源记录缺失的旧数据
+   *  靠字节一致兜底去重；不同图片指纹不同、同名也不会误合并。 */
+  contentTag: string | null;
+}
+
+/** 资产在某项目里的 key：项目+编号+锁定图。复用来源记录里的
+ *  projectId/code/sourceImageId 拼出来正是源资产的这个 key。 */
+const universeKeyOf = (projectId: number, code: string, imageId: number) =>
+  `${projectId}:${code}:${imageId}`;
+const reuseSourceKeyOf = (rf: ReuseSource) =>
+  universeKeyOf(rf.projectId, rf.code, rf.sourceImageId);
+
+/** 这件宇宙资产是否已经在本项目里（原件或任一复用副本都算）：
+ *  本项目资产的自身 key / 复用来源 key 命中别名，或图片内容指纹一致。 */
+function universeAlreadyInProject(
+  uni: UniverseAsset,
+  assets: Asset[],
+  projectId: number | null,
+  imagesById: Map<number, Img>,
+): boolean {
+  const aliasSet = new Set(uni.aliases);
+  return assets.some((a, ai) => {
+    if (!a.imageId) return false;
+    if (a.imageId === uni.imageId) return true;
+    if (projectId !== null && aliasSet.has(universeKeyOf(projectId, assetCode(a, ai), a.imageId))) return true;
+    if (a.reusedFrom && aliasSet.has(reuseSourceKeyOf(a.reusedFrom))) return true;
+    const tag = imagesById.get(a.imageId)?.contentTag;
+    return Boolean(tag && uni.contentTag && tag === uni.contentTag);
+  });
 }
 
 interface ReuseMatch {
@@ -1006,7 +1041,8 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 图生图参考：空间生图接口不支持传入参考图片时，不要假装像素级参考；分镜图走上面的旁聊交接（素材落盘+提示词引用文件路径+助手直接保存分镜图+进分镜图步自动检测目录折叠已完成镜，不上传回填、不手动标记）。资产图在空间内用 Muse 原生生图；只有空间内生成带不了参考图像素时，才临时把参考图识图成描述带入（第一步上传三视图不识图）。封面和分镜图一样走旁聊交接（复制含素材完整路径的提示词、助手真参考资产文件生成、用户上传回填选定），不要在空间里生成封面、不要给封面候选标「与资产图一致」。设置页只留「拿去其他 Muse 用」一整块（复制建厂文本、导入项目 JSON），不要做生图参考方式/外部接口设置块，不要让用户填 Base URL/模型/API Key。
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
-- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.5.0（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.5.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
+- 宇宙库去重（v1.5.1 起，重要）：萌宠宇宙库里同一资产只显示一份，复用进别的项目的副本不是新资产、不再重复入列。聚合时按资产身份去重：优先沿复用来源链（reusedFrom 的源项目+原编号/原路径）追溯到最初原件归为同一身份，来源记录缺失的旧数据靠图片内容指纹（服务端 blob etag+字节数，字节一致才算同一张）兜底；角色、场景、道具三类同理，不同图片哪怕同名绝不误合并。保留条优先最初原件（无复用来源、项目最早），原件所在项目已删除时保留现存副本中的一条，不能把资产去没；显示的来源项目/原编号/原路径用保留条的。所有入口一致去重、计数按去重后算：第1步「从宇宙库选萌宠（N只）」计数与列表、资产步每卡「从宇宙库选」面板、资产步自动匹配复用提示、图片库。当前项目已复用过该资产时，去重后的那一条按别名（原件与各副本的 key）比对正确标记「已添加/已在本项目」不可重复选。选中复用时来源记录指向保留条/最初原件，不形成副本的副本链；复制仍是真复制、源项目删除不影响本项目。只在宇宙库聚合展示层去重，不删任何项目里的图片，旧项目内容不回改。
+- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.5.1（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.5.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间：
 
@@ -1192,12 +1228,31 @@ export function App() {
   }, [state.data, localImages]);
   const imgOf = useCallback((id: number | null | undefined) => (id ? imagesById.get(id) ?? null : null), [imagesById]);
 
-  /** 萌宠宇宙资产库：其他所有项目已锁定的资产（只算锁定图），供复用检查与手动挑选。 */
+  /** 萌宠宇宙资产库：其他所有项目已锁定的资产（只算锁定图），供复用检查与手动挑选。
+   *  同一资产只显示一份（v1.5.1 去重）：复用进别的项目的副本不是新资产，
+   *  按复用来源链追溯到最初原件归为同一身份；来源记录缺失的旧数据靠图片
+   *  内容指纹（字节一致）兜底。保留条优先最初原件（无复用来源、项目最早），
+   *  原件项目已删除时保留现存副本中的一条，不会把资产去没。只在聚合展示层
+   *  去重，不删任何项目里的图片，旧项目内容不回改。 */
   const universeAssets = useMemo<UniverseAsset[]>(() => {
-    const out: UniverseAsset[] = [];
+    interface LockedEntry {
+      key: string;
+      projectId: number;
+      projectTitle: string;
+      code: string;
+      kind: Asset["kind"];
+      name: string;
+      imageId: number;
+      img: Img;
+      sourcePath: string;
+      reusedFrom: ReuseSource | null;
+      contentTag: string | null;
+      order: number;
+    }
+    const entries: LockedEntry[] = [];
     const seen = new Set<string>();
+    let order = 0;
     for (const row of state.data?.projects ?? []) {
-      if (row.id === projectId) continue;
       let p: Project;
       try { p = normalizeProject(JSON.parse(row.dataJson)); } catch { continue; }
       p.assets.forEach((a, ai) => {
@@ -1205,10 +1260,10 @@ export function App() {
         const img = imagesById.get(a.imageId);
         if (!img) return;
         const code = assetCode(a, ai);
-        const key = `${row.id}:${code}:${a.imageId}`;
+        const key = universeKeyOf(row.id, code, a.imageId);
         if (seen.has(key)) return;
         seen.add(key);
-        out.push({
+        entries.push({
           key,
           projectId: row.id,
           projectTitle: row.title,
@@ -1218,10 +1273,106 @@ export function App() {
           imageId: a.imageId,
           img,
           sourcePath: projectDir(row.id) + assetRelativePath(a.kind, code, a.name),
+          reusedFrom: a.reusedFrom ?? null,
+          contentTag: img.contentTag ?? null,
+          order: order++,
         });
       });
     }
-    return out;
+    // 来源链查找表：按 key / 项目+图 / 源路径都能找到源资产条目
+    // （编号改过、旧数据 sourceImageId 缺失时靠后两条兜底）。
+    const byKey = new Map(entries.map((e) => [e.key, e]));
+    const byProjectImage = new Map(entries.map((e) => [`${e.projectId}:${e.imageId}`, e]));
+    const bySourcePath = new Map(entries.map((e) => [e.sourcePath, e]));
+    const findSource = (rf: ReuseSource): LockedEntry | null =>
+      byKey.get(reuseSourceKeyOf(rf))
+      ?? (rf.sourceImageId ? byProjectImage.get(`${rf.projectId}:${rf.sourceImageId}`) ?? null : null)
+      ?? bySourcePath.get(rf.sourcePath)
+      ?? null;
+    // 身份 = 最初原件的 key。源项目已删除找不到原件时，就用来源记录里
+    // 记的原件 key——现存副本之间仍能认出是同一资产。
+    const identityOf = (entry: LockedEntry): string => {
+      let cur = entry;
+      const visited = new Set<string>([cur.key]);
+      while (cur.reusedFrom) {
+        const src = findSource(cur.reusedFrom);
+        if (!src) return reuseSourceKeyOf(cur.reusedFrom);
+        if (visited.has(src.key)) return src.key;
+        visited.add(src.key);
+        cur = src;
+      }
+      return cur.key;
+    };
+    // 并查集归组：同一身份归一组；内容指纹一致（字节完全相同）也归一组，
+    // 兜底没有来源记录的旧副本。不同图片指纹不同，同名不误合并。
+    const parent = entries.map((_, i) => i);
+    const findRoot = (i: number): number => {
+      let r = i;
+      while (parent[r] !== r) r = parent[r]!;
+      while (parent[i] !== r) { const next = parent[i]!; parent[i] = r; i = next; }
+      return r;
+    };
+    const union = (a: number, b: number) => {
+      const ra = findRoot(a);
+      const rb = findRoot(b);
+      if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+    };
+    const firstByIdentity = new Map<string, number>();
+    const firstByTag = new Map<string, number>();
+    entries.forEach((e, i) => {
+      const identity = identityOf(e);
+      const prevIdentity = firstByIdentity.get(identity);
+      if (prevIdentity === undefined) firstByIdentity.set(identity, i);
+      else union(i, prevIdentity);
+      if (e.contentTag) {
+        const prevTag = firstByTag.get(e.contentTag);
+        if (prevTag === undefined) firstByTag.set(e.contentTag, i);
+        else union(i, prevTag);
+      }
+    });
+    const groups = new Map<number, LockedEntry[]>();
+    entries.forEach((e, i) => {
+      const root = findRoot(i);
+      const group = groups.get(root);
+      if (group) group.push(e);
+      else groups.set(root, [e]);
+    });
+    const out: Array<{ uni: UniverseAsset; order: number }> = [];
+    for (const group of groups.values()) {
+      // 本项目自己的资产不进库展示，但参与归组与别名（已在本项目标记靠它）。
+      const candidates = group.filter((e) => e.projectId !== projectId);
+      if (candidates.length === 0) continue;
+      // 保留条：优先最初原件（无复用来源），其次项目最早、图最早。
+      const retained = [...candidates].sort((x, y) =>
+        Number(Boolean(x.reusedFrom)) - Number(Boolean(y.reusedFrom))
+        || x.projectId - y.projectId
+        || x.imageId - y.imageId)[0]!;
+      const aliases = new Set<string>();
+      for (const e of group) {
+        aliases.add(e.key);
+        aliases.add(identityOf(e));
+        if (e.reusedFrom) aliases.add(reuseSourceKeyOf(e.reusedFrom));
+      }
+      out.push({
+        order: Math.min(...group.map((e) => e.order)),
+        uni: {
+          key: retained.key,
+          projectId: retained.projectId,
+          projectTitle: retained.projectTitle,
+          code: retained.code,
+          kind: retained.kind,
+          name: retained.name,
+          imageId: retained.imageId,
+          img: retained.img,
+          sourcePath: retained.sourcePath,
+          reusedFrom: retained.reusedFrom,
+          identity: identityOf(retained),
+          aliases: [...aliases],
+          contentTag: retained.contentTag,
+        },
+      });
+    }
+    return out.sort((a, b) => a.order - b.order).map((x) => x.uni);
   }, [state.data, projectId, imagesById]);
 
   /** 某张未锁定资产卡的可复用候选：本地同名/近义匹配 + AI 语义匹配合并，
@@ -1231,7 +1382,8 @@ export function App() {
     const dismissed = new Set(asset.reuseDismissed ?? []);
     const byKey = new Map<string, ReuseMatch>();
     for (const uni of universeAssets) {
-      if (dismissed.has(uni.key)) continue;
+      // 「不用」记的可能是去重前的副本 key，按别名比对才不漏。
+      if (uni.aliases.some((k) => dismissed.has(k))) continue;
       const local = localReuseScore(asset, uni);
       if (local) byKey.set(uni.key, { uni, score: local.score, reason: local.reason });
     }
@@ -1254,6 +1406,14 @@ export function App() {
         img,
         sourcePath: projectDir(projectId) + assetRelativePath(a.kind, code, a.name),
         reusedFrom: a.reusedFrom ?? null,
+        identity: a.reusedFrom ? reuseSourceKeyOf(a.reusedFrom)
+          : universeKeyOf(projectId ?? 0, code, a.imageId),
+        aliases: [
+          `self:${a.id}:${a.imageId}`,
+          universeKeyOf(projectId ?? 0, code, a.imageId),
+          ...(a.reusedFrom ? [reuseSourceKeyOf(a.reusedFrom)] : []),
+        ],
+        contentTag: img.contentTag ?? null,
       };
       if (dismissed.has(uni.key)) return;
       const local = localReuseScore(asset, uni);
@@ -1274,7 +1434,19 @@ export function App() {
         byKey.set(m.key, { uni, score: m.score, reason: m.reason || prev?.reason || "AI 判断是同一事物" });
       }
     }
-    return [...byKey.values()].sort((x, y) => y.score - x.score).slice(0, 3);
+    // 同一资产只提示一条：本项目已选三视图与宇宙库原件是同一只时
+    // 别名/身份/指纹会撞上，保留分数高的那条，不弹两份一样的。
+    const sorted = [...byKey.values()].sort((x, y) => y.score - x.score);
+    const kept: ReuseMatch[] = [];
+    for (const m of sorted) {
+      const dup = kept.some((k) =>
+        k.uni.identity === m.uni.identity
+        || k.uni.aliases.some((alias) => m.uni.aliases.includes(alias))
+        || Boolean(k.uni.contentTag && m.uni.contentTag && k.uni.contentTag === m.uni.contentTag));
+      if (!dup) kept.push(m);
+      if (kept.length >= 3) break;
+    }
+    return kept;
   }, [universeAssets, aiReuseMatches, proj, projectId, projectTitle, imagesById]);
 
   /* autosave */
@@ -3690,29 +3862,50 @@ export function App() {
     showToast(await shareOrDownload(blob, `${projectTitle || "萌宠视频"}-项目.json`));
   };
 
-  /* 图片库：只保留资产锁定的图片 */
+  /* 图片库：只保留资产锁定的图片。同一资产只显示一份（与宇宙库同规则）：
+     复用副本按来源 key / 内容指纹认回原件，不重复入列；原件优先。 */
   const lockedLibrary = useMemo(() => {
     const items: Array<{ img: Img; label: string; project: string }> = [];
-    const seen = new Set<number>();
-    const collect = (p: Project, title: string) => {
-      for (const a of p.assets) {
-        const entries: Array<[number | null, string]> = [
-          [a.imageId, a.kind === "角色" ? `${a.kind}·${a.name || "未命名"}·三视图` : `${a.kind}·${a.name || "未命名"}`],
-        ];
-        for (const [id, label] of entries) {
-          if (!id || seen.has(id)) continue;
-          const img = imagesById.get(id);
-          if (!img) continue;
-          seen.add(id);
-          items.push({ img, label, project: title });
-        }
-      }
-    };
+    const seenIds = new Set<number>();
+    const seenIdentities = new Set<string>();
+    const seenTags = new Set<string>();
+    interface LibEntry { a: Asset; ai: number; pid: number; title: string }
+    const all: LibEntry[] = [];
     for (const row of state.data?.projects ?? []) {
       if (row.id === projectId) continue;
-      try { collect(normalizeProject(JSON.parse(row.dataJson)), row.title); } catch { /* skip */ }
+      try {
+        normalizeProject(JSON.parse(row.dataJson)).assets.forEach((a, ai) => {
+          if (a.imageId) all.push({ a, ai, pid: row.id, title: row.title });
+        });
+      } catch { /* skip */ }
     }
-    if (proj) collect(proj, projectTitle);
+    if (proj && projectId !== null) {
+      proj.assets.forEach((a, ai) => {
+        if (a.imageId) all.push({ a, ai, pid: projectId, title: projectTitle });
+      });
+    }
+    // 原件先入列，复用副本随后只在原件不存在时才补位。
+    const ordered = [...all.filter((e) => !e.a.reusedFrom), ...all.filter((e) => e.a.reusedFrom)];
+    for (const { a, ai, pid, title } of ordered) {
+      const id = a.imageId;
+      if (!id || seenIds.has(id)) continue;
+      const img = imagesById.get(id);
+      if (!img) continue;
+      const identity = a.reusedFrom ? reuseSourceKeyOf(a.reusedFrom)
+        : universeKeyOf(pid, assetCode(a, ai), id);
+      const tag = img.contentTag ?? null;
+      if (seenIdentities.has(identity) || (tag && seenTags.has(tag))) continue;
+      seenIds.add(id);
+      seenIdentities.add(identity);
+      // 副本的自身 key 也记下，副本的副本能认回这一份。
+      seenIdentities.add(universeKeyOf(pid, assetCode(a, ai), id));
+      if (tag) seenTags.add(tag);
+      items.push({
+        img,
+        label: a.kind === "角色" ? `${a.kind}·${a.name || "未命名"}·三视图` : `${a.kind}·${a.name || "未命名"}`,
+        project: title,
+      });
+    }
     return items;
   }, [state.data, imagesById, proj, projectId, projectTitle]);
 
@@ -5420,12 +5613,11 @@ export function App() {
 
       {petUniverseOpen && proj && (() => {
         const universePets = universeAssets.filter((u) => u.kind === "角色");
-        const addedKeys = new Set(proj.assets.map((a) => a.reusedFrom
-          ? `${a.reusedFrom.projectId}:${a.reusedFrom.code}:${a.reusedFrom.sourceImageId}` : ""));
         const q = petUniverseSearch.trim().toLowerCase();
         const filtered = universePets.filter((u) =>
           !q || `${u.name} ${u.code} ${u.projectTitle} p${u.projectId}`.toLowerCase().includes(q));
-        const picked = universePets.filter((u) => petUniversePicked.includes(u.key) && !addedKeys.has(u.key));
+        const picked = universePets.filter((u) => petUniversePicked.includes(u.key)
+          && !universeAlreadyInProject(u, proj.assets, projectId, imagesById));
         return (
           <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="从萌宠宇宙库选萌宠">
             <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-lg bg-[var(--bg)]">
@@ -5461,7 +5653,7 @@ export function App() {
                 ) : (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {filtered.map((uni) => {
-                      const already = addedKeys.has(uni.key);
+                      const already = universeAlreadyInProject(uni, proj.assets, projectId, imagesById);
                       const selected = petUniversePicked.includes(uni.key) && !already;
                       return (
                         <div key={uni.key}
@@ -5522,13 +5714,12 @@ export function App() {
         const target = targetIndex >= 0 ? proj.assets[targetIndex] : undefined;
         if (!target) return null;
         const targetCode = assetCode(target, targetIndex);
-        const inProjectKeys = new Set(proj.assets.map((a) => a.reusedFrom
-          ? `${a.reusedFrom.projectId}:${a.reusedFrom.code}:${a.reusedFrom.sourceImageId}` : ""));
         const q = universeSearch.trim().toLowerCase();
         const filtered = universeAssets.filter((u) =>
           (universeFilter === "全部" || u.kind === universeFilter)
           && (!q || `${u.name} ${u.code} ${u.kind} ${u.projectTitle} p${u.projectId}`.toLowerCase().includes(q)));
-        const picked = universeAssets.find((u) => u.key === universePickedKey && !inProjectKeys.has(u.key)) ?? null;
+        const picked = universeAssets.find((u) => u.key === universePickedKey
+          && !universeAlreadyInProject(u, proj.assets, projectId, imagesById)) ?? null;
         const sameKindCount = universeAssets.filter((u) => u.kind === target.kind).length;
         return (
           <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" role="dialog" aria-label="萌宠宇宙资产库">
@@ -5582,7 +5773,7 @@ export function App() {
                 ) : (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {filtered.map((uni) => {
-                      const already = inProjectKeys.has(uni.key);
+                      const already = universeAlreadyInProject(uni, proj.assets, projectId, imagesById);
                       const selected = picked?.key === uni.key;
                       return (
                         <div key={uni.key}
