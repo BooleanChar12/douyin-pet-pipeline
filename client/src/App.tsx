@@ -9,15 +9,19 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.4.2";
+const APP_VERSION = "1.5.0";
 
 /* 抖音萌宠视频流水线（通用版）
    选萌宠三视图参考图（一只一张合图）→ 说主题/选题 → 剧本
    → 成片想象（先想象做好后的成片，写成想象稿）
    → 资产锁定（依据剧本+想象稿提取角色/场景/道具，干净分离）
-   → 分镜拆解（按想象稿拆长镜）→ 分镜图融合生成
+   → 分镜拆解 → 分镜图融合生成
    → 视频任务包/成片回填 → 发布包导出
-   新建项目每步为空；没有模板选择、没有模式切换，打开就能做。 */
+   新建项目每步为空。两个项目档（v1.5.0）：经典档为默认旧档
+   （9:16、无声后期配、明亮整洁、长镜）；职业对白短剧档在第2步
+   顶部二选一开启（默认16:9、约60/90/120秒、真实地点、对白表+
+   伏笔账本、社会配角、穿戴身份资产、2–4秒反应/插入镜）。
+   切换档位绝不触发生成；旧项目无新字段按经典档打开、内容不回改。 */
 
 type StateData = ApiResponse<typeof api, "getState">;
 type Img = StateData["images"][number];
@@ -52,6 +56,15 @@ interface Shot {
   continuity: string;
   subtitle: string;
   sound: string;
+  /** 镜头类型（职业对白短剧档）：对白/反应/插入/动作/交代，经典档可空。 */
+  shotType: string;
+  /** 本镜说话人（对白短剧档必填于有台词的镜，缺失自检拦截）。 */
+  speaker: string;
+  /** 声音位置：画内/画外/电话/系统提示/无。 */
+  dialogueChannel: string;
+  /** 连续性账本（本镜）：关键道具在谁手里/位置/状态、污渍破损是否
+   *  保留、手机餐盒等颜色款式、金额数字，写成「道具=持有者/状态；…」。 */
+  continuityState: string;
   /** 旧版上传回填锁定的分镜图图（兼容已有项目展示）；新流程分镜图由助手直接存到助手电脑目录，空间里不存图。 */
   keyframeImageId: number | null;
   /** 旧版手动标记（已废弃）：分镜图保存状态改由进入分镜图步时自动检测 keyframes/ 目录决定，此字段只在从未检测过时作临时显示。 */
@@ -87,12 +100,41 @@ interface Asset {
   reuseDismissed?: string[];
   /** 增强提示词输入：对 AI 生成图不满意时写想要的样子/改哪里，
    *  点「按增强词生成2张」时 AI 把它增强融合进生图提示词。 */
+  /** 穿戴/文字锁定说明（对白短剧档）：职业装帽子背带箱包正/侧/背一致性，
+   *  招牌/箱体 Logo 等剧情必需文字的准确字样（不可镜像乱码）。 */
+  lockNote: string;
   enhancePrompt: string;
   /** 增强生成记录：每次用了什么增强词、AI 融合成什么、出了哪几张候选。 */
   enhanceLog: Array<{ text: string; enhanced: string; at: number; imageIds: number[] }>;
 }
 
 interface Scene { id: string; title: string; action: string; dialogue: string; emotion: string }
+
+/** 项目档：classic=经典萌宠短视频（默认旧档），dialogue-drama=职业对白短剧。 */
+type FormatProfile = "classic" | "dialogue-drama";
+type AspectRatio = "9:16" | "16:9";
+const isDramaProfile = (p: { formatProfile?: string } | null | undefined): boolean =>
+  p?.formatProfile === "dialogue-drama";
+
+/** 对白表一行（职业对白短剧档，剧本步生成、可编辑）：对白是剧情发动机，
+ *  下游分镜从剧本+想象稿+对白表派生。 */
+interface DialogueLine {
+  id: string;
+  speaker: string;
+  line: string;
+  channel: "画内" | "画外" | "电话" | "系统提示";
+  seconds: number;
+  lipSync: boolean;
+  reaction: string;
+}
+/** 伏笔与回收/账本一行：埋点、回收时机、数字或道具状态。 */
+interface SetupPayoff {
+  id: string;
+  setup: string;
+  payoff: string;
+  timing: string;
+  ledger: string;
+}
 
 interface QcResult { pass: boolean; summary: string; issues: Array<{ item: string; ok: boolean; detail: string }> }
 
@@ -107,6 +149,17 @@ interface Project {
    *  inspire=没灵感 AI 帮我想（选方向出灵感卡，点卡即定主题，不再二次生成）。
    *  切路线不触发生成，已定主题两边一致。 */
   topicRoute: "manual" | "inspire";
+  /** 项目档（v1.5.0）：旧项目无此字段按 classic 打开，内容不回改。 */
+  formatProfile: FormatProfile;
+  /** 画幅：经典档固定9:16；对白短剧档默认16:9、可切9:16。全流水线读同一字段。 */
+  aspectRatio: AspectRatio;
+  /** 目标时长秒：经典档约30；对白短剧档约60/90/120。 */
+  targetDuration: number;
+  /** 对白表与伏笔回收账本（对白短剧档，经典档为空数组）。 */
+  dialogueLines: DialogueLine[];
+  setupPayoffs: SetupPayoff[];
+  /** 上次拆分镜时对白表+账本+格式的签名；改了分镜标过期。 */
+  shotsDramaSig: string;
   idea: string;
   /** AI 灵感选定的内容方向（方向库名字，空=不限方向），选题/剧本/分镜都按它走。 */
   direction: string;
@@ -191,6 +244,22 @@ const STEP_GUIDE = [
   "一键复制任务包到旁聊，助手把整组生成一条视频（单组最长 30 秒，约10秒遵循最佳、动作多拆约10秒一组）：任务包分操作说明（附件顺序与 @ImageN 对应，后期配音与字幕稿也只放这里）+干净生成提示词（真实手机拍摄动态、参考绑定、开场帧；成片无声无字幕——不要任何角色声音和画面文字，声音字幕后期手动配），成片传回来归档。",
   "抖音发布文案 AI 写好，复制就能发；封面复制提示词到旁聊按锁定资产生成、回传选定；整包导出含资产、封面和每组视频。",
 ];
+/** 步骤说明按档位：对白短剧档的说明覆盖经典档，经典档原样。 */
+const stepGuideFor = (proj: Project): string => {
+  if (!isDramaProfile(proj)) return STEP_GUIDE[proj.step - 1] ?? "";
+  const fmt = `${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"} · 约${proj.targetDuration}秒`;
+  const guides: Record<number, string> = {
+    2: `职业对白短剧档（${fmt}）：职业身份+对白推进+伏笔回收。主题先定职业、冲突和结尾算账/回收点，方向和灵感都按这个档想。`,
+    3: "一段话完整故事之外，还要定对白表（谁说、画内/画外/电话/系统提示、几秒、露不露嘴、对方反应）和伏笔与回收/账本（埋点、回收时机、数字道具状态）。重复梗要变奏升级，结尾回收主要伏笔。",
+    4: `先想象 ${fmt} 成片：对白节奏、反应镜和插入镜的切点、真实地点空间、画外配角怎么出现、结尾回收落在哪一帧。分镜从剧本+想象稿+对白表派生。`,
+    5: "真实地点资产：场景按真实地点生成（老小区/楼道/小餐馆等生活痕迹与适度磨损保留，真实但不脏乱失控），角色做穿戴版三视图（职业装帽子背带箱包正/侧/背一致），招牌/箱体 Logo 等剧情文字写进锁定说明、不可镜像乱码。干净分离不变：场景无主角、道具单件、角色单独。",
+    6: "对白节奏拆镜：允许2–4秒对白镜/反应镜/插入镜，切点落在台词转折与表情反应；每镜标镜头类型、说话人、声音位置和连续性账本。复杂动作拆成可生成的动作段，不在一镜塞满。",
+    7: `分镜图按 ${proj.aspectRatio} 构图，只画定格瞬间、只列本镜资产与本镜连续性；剧情配角露多少、剧情文字照资产写清，不塞对白表全文。`,
+    8: "任务包操作说明带逐句对白与口型时序、画外/电话/系统声标记、环境声拟音清单；干净生成提示词仍无声无字幕，只演口型与动作，剧情文字照资产。组内可含多个短镜，约10秒一组遵循最佳。",
+    9: "发布文案之外还有后期清单：多角色配音表、字幕时间轴、金额/招牌等图形特效、环境声。封面按项目画幅构图，导出整包带对白表、伏笔账本与后期清单。",
+  };
+  return guides[proj.step] ?? STEP_GUIDE[proj.step - 1] ?? "";
+};
 const GROUP_STATUS = ["待生成", "生成中", "已生成", "需返工"];
 /** 真实手机拍摄风格基线（v1.3.0，v1.4.1 起只管成片画面）：分镜图、
  *  封面、视频追求真实世界里真人拿手机拍到的画面，不是渲染图/动画/
@@ -216,6 +285,20 @@ const NO_TEXT_LINE = "画面文字（全程）：no subtitles, no captions, no o
  *  角色/道具同样明亮干净精致（奶油米白干净背景、明亮柔和光）。 */
 const ASSET_STYLE = "bright cream home-magazine asset reference image, clean tidy and refined like a home-magazine / IKEA showroom photo, cream and off-white tones, light natural wood, cream fabric, warm jute and natural fibers, one soft mustard-yellow accent, sheer white curtains, bright soft daylight slanting in, fresh low-saturation colors, brand-new furniture and objects with no wear and no clutter, crisp well-defined materials and textures, photorealistic real fur and real materials, groomed and presentable, no traces of use, no shabbiness, no candid snapshot messiness, no text, no watermark";
 const ASSET_NEGATIVE = "text, watermark, logo, 3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, excessive cinematic color grading, overdone HDR, artificial AI-generated look, clutter, mess, dirty, stained, scuffed, worn, shabby, worn-out, traces of everyday use, floating subject, floating objects, deformed paws, extra limbs";
+/** 职业对白短剧档风格（v1.5.0）：真实地点、生活痕迹与适度磨损是
+ *  喜剧与真实感来源——干净明亮护栏和奶油样板间基线只适用于经典档，
+ *  不得在本档拦截或洗掉地点特征；真实但不脏乱失控、不猎奇贫穷。
+ *  社会配角（顾客/老板/路人）以画外音、电话另一端、第一人称手部、
+ *  腿部/背影背景出现，不等于主人身份；负向词只防多余无关人物。
+ *  剧情必需文字（招牌/箱体Logo）照资产、不可镜像乱码，只禁无关文字。 */
+const REAL_LOCATION_STYLE = "真实地点实拍：像真人拿手机在真实生活地点拍到的照片——老小区、水泥楼道、锈栏杆、裂墙、小餐馆菜单墙、街边摊位这类真实空间，保留生活痕迹与适度磨损（墙面污渍、旧瓷砖、锈迹、贴纸残角、日常杂物各就其位），真实但不脏乱失控、不猎奇贫穷；光线只用场景现有光（楼道窗光、店内灯管、街边天光，有明暗衰减与混合色温），真实毛发与衣物材质、手机主摄透视与深景深，构图带随手拍的不完美。剧情配角按分镜写清露多少（第一人称手部入画、腿部/背影背景、柜台后身影），不出现主人身份。招牌、箱体Logo等剧情必需文字严格照参考资产、清晰可读、不可镜像不可乱码；除此之外画面无字幕无水印无无关文字。";
+const REAL_LOCATION_VIDEO_STYLE = "真实地点手机实拍（全组统一）：整条视频像真人拿手机在真实地点跟拍——老小区街道、水泥楼道、锈楼梯、天台、小餐馆这类真实空间，保留生活痕迹与适度磨损（真实但不脏乱失控），场景现有光源（窗光/店内灯管/街边天光，有明暗衰减、曝光轻微自动适应），真实毛发与衣物材质、手机主摄透视与深景深；手持微晃绑呼吸脚步、构图修正与半拍延迟、快速动作真实运动模糊、毛发衣物惯性、自动对焦轻微寻找。低角度拍建筑显高度差、门框第一人称、街道跟拍这类横屏空间构图按分镜走。剧情配角只按分镜露手部/腿部/背影或只出声（后期配），不出现主人身份；招牌与箱体Logo等剧情文字全程照参考资产、不可镜像乱码。";
+const DRAMA_NEGATIVE = "watermark, subtitles, captions, unrelated text, mirrored text, garbled lettering, 3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, studio lighting, staged studio shoot, excessive cinematic color grading, overdone HDR, artificial AI-generated look, floating subject, floating objects, deformed paws, extra limbs, extra unrelated people, changed identity";
+const DRAMA_ASSET_STYLE = "photorealistic real-location asset reference, lived-in real place with everyday traces and moderate wear kept honest (scuffed walls, old tiles, rusted rails, worn furniture, daily objects in place), real available light, real fur and material texture, true-to-life colors, tidy enough to read clearly but never showroom-new, never shabby for spectacle, story-required signage or logo lettering exactly as specified and readable, no watermark, no unrelated text";
+const DRAMA_ASSET_NEGATIVE = "watermark, unrelated text, mirrored text, garbled lettering, 3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, excessive cinematic color grading, overdone HDR, artificial AI-generated look, floating subject, floating objects, deformed paws, extra limbs";
+const DRAMA_NO_TEXT_LINE = "画面文字（全程）：no subtitles, no captions, no watermark and no unrelated on-screen text — the only lettering allowed is story-required signage/logo text exactly as shown in the reference assets, readable, never mirrored and never garbled. Keep the bottom subtitle-safe area empty so captions can be added manually in post-production.";
+/** 对白短剧档硬规则（拼进 AI 上下文，覆盖经典档冲突处）。 */
+const DRAMA_RULE = "项目档：职业对白短剧（硬规则，覆盖经典档冲突处）。对白是剧情发动机：每个转折靠台词推进，先有对白表（说话人/台词/画内画外电话系统提示/预估秒数/是否露嘴对口型/对方反应）再拆分镜；伏笔与回收/账本先定（埋点、回收时机、数字或道具状态），重复梗变奏升级、结尾回收主要伏笔、算账闭环。场景是真实地点：老小区、水泥楼道、锈栏杆、裂墙、小餐馆菜单墙、街边杂物等生活痕迹与适度磨损保留，真实但不脏乱失控、不猎奇贫穷；干净明亮护栏与奶油样板间基线在本档不适用。社会配角允许出现（顾客/老板/路人：画外音、电话另一端、第一人称手部、腿部/背影背景、柜台后声音），这不等于主人身份，仍不写主人桥段；分镜写清谁入画、露多少、谁只出声。职业身份靠穿戴版三视图锁定（职业装、帽子、背带、随身箱包正/侧/背一致），招牌/箱体Logo等剧情文字照资产、不可镜像乱码，只禁无关文字水印。分镜允许2–4秒对白镜/反应镜/插入镜，切点落在台词转折与表情反应；每镜带连续性账本（道具在谁手里/状态/位置、污渍破损、颜色款式、金额数字）。生成视频仍无声无字幕供后期配音：台词只进对白表与任务包操作说明，干净提示词只演口型动作。";
 const NEGATIVE = "text, watermark, logo, 3D render, CGI, animation, cartoon, anime, illustration, plastic look, plush toy look, overly smooth airbrushed fur, beauty filter, studio lighting, staged studio shoot, excessive cinematic color grading, overdone HDR, artificial AI-generated look, shabby, worn, dirty, cluttered, dim, messy, floating subject, floating objects, deformed paws, extra limbs";
 /** 按景别给分镜图一个具体的手机机位/距离（精简提示词里写具体，
  *  不只写「写实」）：距离按景别估，角度照 shotSize 里已写的机位，
@@ -251,9 +334,62 @@ const visionSigOf = (vision: string): string => {
   for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
   return str ? `${str.length}:${h.toString(36)}` : "";
 };
-/** 资产分析依据签名：剧本+成片想象稿（资产锁定在分镜之前，不依赖分镜）。 */
-const assetBasisSig = (proj: { script: string; vision: string }): string =>
-  visionSigOf(`${proj.script.trim()}\n---\n${proj.vision.trim()}`);
+/** 资产分析依据签名：剧本+成片想象稿（资产锁定在分镜之前，不依赖分镜）；
+ *  对白短剧档再含档位/格式/对白表/账本，切换档位后资产步会重新分析。 */
+const assetBasisSig = (proj: Project): string =>
+  visionSigOf([proj.script.trim(), proj.vision.trim(), proj.formatProfile, proj.aspectRatio,
+    String(proj.targetDuration),
+    proj.dialogueLines.map((d) => `${d.speaker}:${d.line}`).join(";"),
+    proj.setupPayoffs.map((x) => `${x.setup}->${x.payoff}`).join(";")].join("\n---\n"));
+/** 对白表+账本+格式签名：改动后已拆分镜/已复制任务包标过期。 */
+const dramaSigOf = (proj: Project): string =>
+  visionSigOf(JSON.stringify({
+    p: proj.formatProfile, a: proj.aspectRatio, t: proj.targetDuration,
+    d: proj.dialogueLines, s: proj.setupPayoffs,
+  }));
+/** 后期清单（对白短剧档发布/导出）：多角色配音表、字幕时间轴、
+ *  金额/招牌等图形特效、环境声拟音——全部由对白表+分镜派生。 */
+const postProductionText = (proj: Project, title: string): string => {
+  const speakers = [...new Set([
+    ...proj.dialogueLines.map((d) => d.speaker.trim()),
+    ...proj.shots.map((x) => x.speaker.trim()),
+  ].filter(Boolean))];
+  const voiceRows = speakers.map((name) => {
+    const lines = proj.dialogueLines.filter((d) => d.speaker.trim() === name);
+    const shotLines = proj.shots.filter((x) => x.speaker.trim() === name && x.subtitle.trim());
+    const total = lines.reduce((sum, d) => sum + (d.seconds || 0), 0);
+    return `- ${name}：对白表 ${lines.length} 句${total ? `约${total}秒` : ""}，分镜落点 ${shotLines.length} 镜；渠道 ${[...new Set([...lines.map((d) => d.channel), ...shotLines.map((x) => x.dialogueChannel || "画内")])].join("/") || "画内"}${lines.some((d) => d.channel === "电话") ? "（电话声做听筒滤波）" : ""}${lines.some((d) => d.channel === "系统提示") ? "（系统提示用电子提示音+合成声）" : ""}`;
+  });
+  let acc = 0;
+  const subRows = proj.shots.map((x, i) => {
+    const row = `- ${acc}–${acc + x.duration}秒 镜${i + 1}${x.speaker.trim() ? ` ${x.speaker.trim()}${x.dialogueChannel ? `（${x.dialogueChannel}）` : ""}` : ""}：「${x.subtitle.trim() || "（无字幕）"}」`;
+    acc += x.duration;
+    return row;
+  });
+  const fxRows = [
+    ...proj.setupPayoffs.filter((x) => x.ledger.trim()).map((x) => `- 账本特效：${x.ledger.trim()}（埋点：${x.setup.trim()}；回收：${x.payoff.trim()}${x.timing.trim() ? `，时机 ${x.timing.trim()}` : ""}）`),
+    ...proj.shots.map((x, i) => ({ x, i })).filter(({ x }) => x.shotType === "插入" || /金额|招牌|Logo|数字|特效/.test(`${x.action} ${x.continuityState}`))
+      .map(({ x, i }) => `- 镜${i + 1}插入/图形：${x.action.trim()}${x.continuityState.trim() ? `（连续性：${x.continuityState.trim()}）` : ""}`),
+  ];
+  const ambRows = proj.shots.map((x, i) => ({ x, i })).filter(({ x }) => x.sound.trim())
+    .map(({ x, i }) => `- 镜${i + 1}：${x.sound.trim()}`);
+  return [
+    `《${title}》后期清单（职业对白短剧 · ${proj.aspectRatio} · 约${proj.targetDuration}秒）`,
+    "生成视频无声无字幕，以下全部后期手动配：",
+    "",
+    "【多角色配音表】",
+    ...(voiceRows.length > 0 ? voiceRows : ["- （对白表还没填说话人）"]),
+    "",
+    "【字幕时间轴】",
+    ...(subRows.length > 0 ? subRows : ["- （还没有分镜）"]),
+    "",
+    "【图形特效（金额/招牌/账本）】",
+    ...(fxRows.length > 0 ? fxRows : ["- （无）"]),
+    "",
+    "【环境声与拟音】",
+    ...(ambRows.length > 0 ? ambRows : ["- （分镜声音稿还没填）"]),
+  ].join("\n");
+};
 /** 无表情镜判断：神态明确写了「无表情」，这一镜就按平静状态演。 */
 const isCalmShot = (shot: Shot): boolean =>
   /无表情/.test(shot.expression) && !/情绪[:：]/.test(shot.expression);
@@ -298,10 +434,16 @@ const assetMentionedIn = (name: string, text: string): boolean => {
 };
 
 function mkShot(p: Partial<Shot>): Shot {
-  return { id: uid(), duration: 5, shotSize: "", camera: "", expression: "", action: "", freezeMoment: "", scene: "", continuity: "", subtitle: "", sound: "", keyframeImageId: null, keyframeDone: false, candidates: [], ...p };
+  return { id: uid(), duration: 5, shotSize: "", camera: "", expression: "", action: "", freezeMoment: "", scene: "", continuity: "", subtitle: "", sound: "", shotType: "", speaker: "", dialogueChannel: "", continuityState: "", keyframeImageId: null, keyframeDone: false, candidates: [], ...p };
 }
 function mkAsset(p: Partial<Asset>): Asset {
-  return { id: uid(), kind: "角色", name: "", imageId: null, candidates: [], reusedFrom: null, reuseDismissed: [], enhancePrompt: "", enhanceLog: [], ...p };
+  return { id: uid(), kind: "角色", name: "", imageId: null, candidates: [], reusedFrom: null, reuseDismissed: [], lockNote: "", enhancePrompt: "", enhanceLog: [], ...p };
+}
+function mkDialogueLine(p: Partial<DialogueLine>): DialogueLine {
+  return { id: uid(), speaker: "", line: "", channel: "画内", seconds: 3, lipSync: true, reaction: "", ...p };
+}
+function mkSetupPayoff(p: Partial<SetupPayoff>): SetupPayoff {
+  return { id: uid(), setup: "", payoff: "", timing: "", ledger: "", ...p };
 }
 function mkScene(p: Partial<Scene>): Scene {
   return { id: uid(), title: "", action: "", dialogue: "", emotion: "", ...p };
@@ -311,11 +453,22 @@ function mkScene(p: Partial<Scene>): Scene {
 /** 成片想象（第4步独立成步）：先想象做好后的成片，再定资产、拆分镜。 */
 const VISION_BRIEF = "先想象这条视频做好后的成片样子，从头到尾看一遍，写成成片想象稿：画面流、节奏呼吸与停顿、情绪曲线、镜头怎么走、每一段的表情和肢体表演、后期声音字幕落点（生成成片无声无字幕、后期手动配）、结尾停在哪一帧。萌宠就是一个小小的人，按完整人类生活和情感想象，正常该是什么就是什么。总时长由内容定，30秒内一口气生成完";
 const SCRIPT_BRIEF = "基于已选萌宠参考图信息、主题与选定选题方向，写一段完整故事：一段话约150-300字，起因、经过、转折或笑点、结尾讲清楚。萌宠就是一个小小的人，按完整人类生活、职业、社交和情感写，性格、情绪和动作在故事里正常带出。不要场次、时间段、镜头、字幕、叫声这些细节，那些下一步分镜再拆。";
+const scriptBriefFor = (proj: Project): string => isDramaProfile(proj)
+  ? `职业对白短剧：写一段完整故事（约400-700字一段话，${proj.aspectRatio}、约${proj.targetDuration}秒能演完），职业身份、冲突升级、重复梗变奏、结尾回收伏笔/算账闭环都讲清；同时给出对白表（逐句：说话人、台词、画内/画外/电话/系统提示、预估秒数、是否露嘴对口型、对方反应）和伏笔与回收/账本（埋点、回收时机、数字或道具状态）。社会配角以画外音/电话/手部入画出现，不写主人。`
+  : SCRIPT_BRIEF;
+const visionBriefFor = (proj: Project): string => isDramaProfile(proj)
+  ? `先想象这条${proj.aspectRatio}、约${proj.targetDuration}秒职业对白短剧的成片：对白节奏与反应镜切点、插入镜、真实地点空间感、画外配角与手部入画、职业装与招牌Logo、结尾回收/算账落帧，从头到尾写成成片想象稿；后期配音字幕特效落点写清，生成成片无声无字幕。`
+  : VISION_BRIEF;
+const storyboardBriefFor = (proj: Project): string => isDramaProfile(proj)
+  ? `按剧本+成片想象稿+对白表拆分镜（${proj.aspectRatio}、总时长约${proj.targetDuration}秒）：对白镜/反应镜/插入镜允许2–4秒，切点落在台词转折与表情反应；每镜标镜头类型（对白/反应/插入/动作/交代）、说话人、声音位置（画内/画外/电话/系统提示）、连续性账本（道具持有者/状态/位置、污渍破损、颜色款式、金额数字）；复杂动作拆成可生成的动作段；场景名沿用已锁定资产名，想象稿原样抄回不要改。`
+  : proj.vision.trim()
+    ? "按上下文已有的成片想象稿拆分镜：想象稿原样抄回不要改，分镜严格照想象稿的时间段、画面流、切镜点和表演拆。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写；场景名沿用已锁定资产的名字"
+    : "先想象后制作：先想象做好后的成片从头到尾的样子写成成片想象稿，再按想象稿拆分镜。分镜以5秒、10秒左右长镜为主、可更长甚至一镜到底（一次最多30秒），不拆3秒碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写，该夸张就夸张、该平静就平静";
 
 /** 新项目：每步为空，不带任何默认内容或示例。 */
 function emptyProject(idea = "", direction = ""): Project {
   return {
-    v: 3, step: 1, stepOrderV: 3, topicRoute: "manual", idea, direction: directionDef(direction) ? direction : "", topic: "", hook: "", script: "", vision: "", shotsVisionSig: "", scenes: [], assets: [], shots: [],
+    v: 3, step: 1, stepOrderV: 3, topicRoute: "manual", formatProfile: "classic", aspectRatio: "9:16", targetDuration: 30, dialogueLines: [], setupPayoffs: [], shotsDramaSig: "", idea, direction: directionDef(direction) ? direction : "", topic: "", hook: "", script: "", vision: "", shotsVisionSig: "", scenes: [], assets: [], shots: [],
     publish: { title: "", body: "", tags: "", pinned: "", coverText: "", aiLabel: true },
     groupStatus: {}, groupVideos: {}, coverImageId: null, coverCandidates: [], qcDone: {}, qcByImage: {}, extractSig: "",
     promptSigs: { keyframe: {}, video: {} },
@@ -352,6 +505,25 @@ function normalizeProject(raw: unknown): Project {
     topicRoute: src.topicRoute === "inspire" || src.topicRoute === "manual"
       ? src.topicRoute
       : directionDef(String(src.direction ?? "")) && String(src.idea ?? "").trim() ? "inspire" : "manual",
+    // 旧项目无档位字段按经典档打开（9:16/约30秒），内容不回改。
+    formatProfile: src.formatProfile === "dialogue-drama" ? "dialogue-drama" : "classic",
+    aspectRatio: src.aspectRatio === "16:9" ? "16:9" : "9:16",
+    targetDuration: typeof src.targetDuration === "number" && src.targetDuration > 0 ? src.targetDuration : 30,
+    dialogueLines: (Array.isArray(src.dialogueLines) ? src.dialogueLines : [])
+      .filter((x) => x && typeof x === "object")
+      .map((x) => { const d = x as Record<string, unknown>; return mkDialogueLine({
+        id: String(d.id ?? uid()), speaker: String(d.speaker ?? ""), line: String(d.line ?? ""),
+        channel: (["画内", "画外", "电话", "系统提示"].includes(String(d.channel)) ? String(d.channel) : "画内") as DialogueLine["channel"],
+        seconds: typeof d.seconds === "number" ? d.seconds : 3,
+        lipSync: d.lipSync !== false, reaction: String(d.reaction ?? ""),
+      }); }),
+    setupPayoffs: (Array.isArray(src.setupPayoffs) ? src.setupPayoffs : [])
+      .filter((x) => x && typeof x === "object")
+      .map((x) => { const d = x as Record<string, unknown>; return mkSetupPayoff({
+        id: String(d.id ?? uid()), setup: String(d.setup ?? ""), payoff: String(d.payoff ?? ""),
+        timing: String(d.timing ?? ""), ledger: String(d.ledger ?? ""),
+      }); }),
+    shotsDramaSig: String(src.shotsDramaSig ?? ""),
     idea: String(src.idea ?? src.topic ?? ""),
     direction: directionDef(String(src.direction ?? "")) ? String(src.direction) : "",
     topic: String(src.topic ?? ""),
@@ -393,6 +565,7 @@ function normalizeProject(raw: unknown): Project {
           reuseDismissed: Array.isArray(a.reuseDismissed)
             ? (a.reuseDismissed as unknown[]).filter((x): x is string => typeof x === "string")
             : [],
+          lockNote: String(a.lockNote ?? ""),
           enhancePrompt: String(a.enhancePrompt ?? ""),
           enhanceLog: Array.isArray(a.enhanceLog)
             ? (a.enhanceLog as Array<Record<string, unknown>>)
@@ -412,6 +585,8 @@ function normalizeProject(raw: unknown): Project {
       shotSize: String(s.shotSize ?? ""), camera: String(s.camera ?? ""), expression: String(s.expression ?? ""), action: String(s.action ?? ""), freezeMoment: String(s.freezeMoment ?? ""), scene: String(s.scene ?? ""),
       continuity: String(s.continuity ?? ""), subtitle: String(s.subtitle ?? ""),
       sound: String(s.sound ?? s.meow ?? ""),
+      shotType: String(s.shotType ?? ""), speaker: String(s.speaker ?? ""),
+      dialogueChannel: String(s.dialogueChannel ?? ""), continuityState: String(s.continuityState ?? ""),
       keyframeImageId: typeof s.keyframeImageId === "number" ? s.keyframeImageId : null,
       // 旧版已上传回填锁定的分镜图在检测前临时视为已保存。
       keyframeDone: s.keyframeDone === true || typeof s.keyframeImageId === "number",
@@ -465,7 +640,11 @@ function assetStoryContext(proj: Project, asset: Asset): string {
   const name = asset.name.trim();
   const lines = [
     PET_PERSONA,
+    isDramaProfile(proj) ? DRAMA_RULE : "",
+    `项目格式：${proj.formatProfile === "dialogue-drama" ? "职业对白短剧" : "经典萌宠短视频"} · ${proj.aspectRatio} · 约${proj.targetDuration}秒`,
     `要生成的资产：[${asset.kind}] ${name || "未命名"}`,
+    asset.lockNote.trim() && `穿戴/文字锁定说明（必须照此）：${asset.lockNote.trim()}`,
+    isDramaProfile(proj) && proj.setupPayoffs.length > 0 && `伏笔与回收/账本：${proj.setupPayoffs.map((x) => `埋「${x.setup}」→收「${x.payoff}」${x.ledger ? `（${x.ledger}）` : ""}`).join("；")}`,
     proj.topic && `选题：${proj.topic}`,
     proj.script.trim() && `剧本（一段完整故事）：${proj.script.trim()}`,
     proj.vision.trim() && `成片想象稿（成片画面流与氛围）：${proj.vision.trim()}`,
@@ -798,11 +977,12 @@ async function buildZipStreaming(
 
 const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」空间，一步一步向导，通用版，任何人打开就能用。完整规格：
 
-- 只做一件事：抖音 9:16 萌宠短视频。没有模板选择、没有模式切换、不用填平台/画幅/风格，打开就是选参考图+说主题，AI 先出草案，用户只做选择确认。
+- 只做一件事：抖音萌宠短视频，两个项目档二选一（第2步说主题顶部，切换档位绝不触发生成、已有内容保留）：经典萌宠短视频（默认旧档，9:16竖屏、约30秒、明亮整洁、长镜、无声后期配）与职业对白短剧（v1.5.0 新增，见下条）。打开就是选参考图+说主题，AI 先出草案，用户只做选择确认；新建项目初始为空、无默认示例，不带入任何具体角色/品牌。
 - 创作哲学（最高优先级）：萌宠就是一个小小的人——人会做什么、能做什么，它就能做什么。完整的人类生活、职业、社交、情绪、表情和动作，正常该是什么就是什么，不按宠物习性给它设限；主题、剧本、成片想象、资产、分镜、神态、分镜图、视频、封面、发布包和所有提示词都按这个来，以创作最高质量的自媒体内容为第一目的。
 - 真实手机拍摄风格（重要，只管成片画面）：分镜图/封面/视频等成片画面追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份，萌宠自己就是主人），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温、暗部不补光），真实毛发一根根分明带杂毛、眼睛真实反光、鼻头爪垫与材质纹理，干净明亮护栏（重要）：环境干净明亮整洁、家具崭新整洁、光线充足清爽（正向写 clean bright tidy home, fresh and well-kept），真实但整洁——真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗，避免成片破旧；手机主摄透视与深景深为主（背景只在贴近拍时轻微变软、不做电影式大虚化），构图带随手拍的不完美；视频再加真实动态：手持微晃绑呼吸脚步、构图修正与跟随半拍延迟、快速动作真实运动模糊、毛发衣物惯性摆动、手机自动对焦与曝光的轻微适应，不追求云台/滑轨式完美平滑（三脚架真稳定、自拍带手臂晃动）。不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。负向词统一加：3D渲染、CGI、动画、卡通、插画、塑料感、玩偶感、过度光滑、影棚棚拍、过度电影调色、HDR过度、AI感、破旧、磨损、脏污、杂乱、昏暗（shabby/worn/dirty/cluttered/dim）、漂浮、畸形爪子。分镜图/封面/视频任务包/成片想象/分镜拆解/运镜按此基线，想象稿与分镜字段不写动画风/卡通风格/3D渲染/CGI/影棚布光/棚拍/电影调色/塑料感/玩偶感/过度磨皮/美颜滤镜这类风格说法，视频步一致性自检拦截（只查成片画面；剧情里出现动画片/卡通图案/玩偶道具本身不算，「不要动画风」否定说法不算）。资产锁定步除外（重要，用户发参考图定调）：资产图是参考素材、要干净好看，按明亮奶油风家居杂志感生成——米白/奶油色墙面、浅木地板与家具、米白布艺配一个芥末黄抱枕点缀、浅木茶几、黄麻地毯、落地窗白纱帘、阳光斜洒进来、墙上细木框抽象画、角落一盆绿植；整体干净整洁、光线明亮柔和、色彩清爽低饱和，像家居杂志/宜家样板间照片，家具崭新无磨损、无杂物。统一基调：奶油明亮、干净整洁、样板间质感；场景资产尤其如此（按场所类型适配奶油明亮基调，不把客厅家具硬塞进教室/街道），角色/道具同样明亮干净精致（奶油米白干净背景、明亮柔和光）；不加环境杂物/生活痕迹/磨损破旧感，不追求手机随手拍的真实杂乱（太真实会让素材显得破旧）；资产增强融合也按这个基调；资产负向词保留动画/CGI/塑料感等身份类并加杂物/磨损/破旧类，资产步干净整洁不拦截。萌宠就是人、表情不设限、统一数据源等其他规则不变。
 - 剧本与分镜最佳实践（v1.4.0 起）：剧本仍是一段话完整故事，内部按骨架写——钩子（0-3秒）→铺垫/情境→升级（2-3个递进）→高潮/兑现→结尾（循环回开头或留互动问题引评论）；创作顺序先定兑现再倒推升级、钩子最后想，承诺与兑现对等（钩子的问题结尾必须在画面上回答），一条视频一个核心冲突/一个反转。钩子类型库：结果前置（先闪现结局再倒回）、矛盾反差、未完成动作、具体数字、视觉异常/不可能画面、直视镜头；禁止打招呼式铺垫，第一帧主体+冲突暗示+视觉钩子，静音也能看懂（关键信息落动作/表情/道具状态）。选题一句话说清「承诺+兑现」、陌生人能复述；封面取情绪最强一帧+悬念标题（只给一半信息、不剧透兑现）。剧本生成提示词内置自检（钩子3秒成立吗/兑现了吗/静音看懂吗/一个冲突吗/递进够吗/结尾循环或互动吗），自检不写进剧本。分镜每镜四要素齐全：景别/机位（竖屏主体占比+下方字幕安全区预留）、主体动作（一个清晰动作串、进行时动词）、运镜（有动机、一个时间段一个运镜）、时长+转场（切镜点选在动作中 cut on motion）；另保留神态、定格瞬间、后期字幕稿、后期声音稿字段（声音字幕后期手动配、不进生成提示词）。节奏密度参考：12-15秒约4-5个叙事点、25-35秒约7-9个、45-60秒约10-14个——叙事点≠切镜数，长镜内可含多个递进动作点，不为凑密度切碎；每镜必须有新信息或视觉变化，禁同画面换光重复。景别变化曲线：全景交代→中景动作→近景/特写情绪与高潮，连续同景别同机位≥3镜自检提醒，高潮镜近景特写。首镜=钩子画面、尾镜=兑现/循环/互动落点。抽象词禁令延伸到剧本与分镜：禁「沉思/很开心」类无效描述，一律可拍的具体动作与画面。分镜自检新增：首镜钩子是否成立、每镜是否有新信息、景别曲线是否单调、结尾是否兑现/循环、总时长与动作量/叙事点密度是否匹配（约10秒一组视频生成最佳），只提醒不拦复制。萌宠就是人、真实手机拍摄、神态、运镜、长镜5/10秒+、成片想象稿、统一数据源等既有规则全部兼容不变。
 - 无声无字幕（v1.4.2 起，重要）：生成的视频不要任何角色声音——萌宠叫声、说话、唱歌、旁白、音乐全不要，只留静音轨或极轻环境底噪（silent audio track / only faint room tone）；也不要字幕和任何画面文字（no subtitles, no captions, no on-screen text, no watermark）。各种角色的声音和字幕由用户后期手动配。所有方向一致，唱歌/说话方向也不例外：画面保留张嘴开合的口型表演和身体律动、但不出声，台词/歌词只留在分镜后期稿字段（subtitle/sound）与任务包操作说明的「后期配音与字幕稿」里，绝不进干净生成提示词、不写台词引号段（引号台词会诱导模型出声和上字幕）、不附声音参考。分镜 subtitle 字段保留作后期字幕/台词稿、sound 字段保留作后期声音稿（叫声/台词/歌词/音乐后期手动配），复制任务包时只进操作说明区；画面下方字幕安全区预留保留、保持空净供后期加字幕。干净提示词声音段统一写：silent audio track — no speech, no singing, no dialogue, no voiceover, no narration, no animal sounds (no meowing, no barking, no pet vocalization), no music；画面文字段统一写 no subtitles, no captions, no on-screen text, no watermark, no logo。分镜动作/神态/衔接里写的叫声、台词引号、字幕落点进提示词前改写成只看得见的张嘴/表情/动作；一致性自检直接扫实际干净生成提示词，残留台词引号、叫声/歌声/配音要求、字幕文字要求就拦住复制并指出哪组哪镜哪项（操作说明里的后期稿不查、静音无字幕声明行与字幕安全区不算冲突）。分镜图/封面提示词同样 no subtitles/no captions/no on-screen text/no watermark；发布包与导出整包的字幕时间轴照常产出供后期手动配。
+- 职业对白短剧档（v1.5.0 起，重要）：不推翻经典档，新增项目档贯穿全流水线。格式：可选16:9横屏（此档默认）/9:16竖屏，目标时长约60/90/120秒，选题、成片想象、分镜总时长与叙事密度、分镜图构图、视频任务包、封面构图全部读同一项目格式（formatProfile/aspectRatio/targetDuration 存项目 JSON），不再写死9:16/30秒；旧项目无新字段按经典档打开、内容不回改，无数据库迁移。剧本：仍一段话完整故事，额外生成可编辑对白表（说话人、台词、画内/画外/电话/系统提示、预估秒数、是否露嘴对口型、对方反应）与伏笔与回收/账本清单（埋点、回收时机、数字或道具状态），重复梗变奏升级、结尾回收主要伏笔；下游分镜从剧本+想象稿+对白表派生，改动签名标过期。场景风格：成片与场景资产按真实地点生成，允许老小区、水泥楼道、锈栏杆、裂墙、小餐馆菜单墙、街边杂物等生活痕迹与适度磨损，真实但不脏乱失控、不猎奇贫穷；干净明亮护栏与奶油样板间资产基线只适用于经典档，不得在本档拦截或洗掉地点特征；资产仍干净分离（场景无主角、道具单件、角色单独）。配角系统：顾客/老板/路人等社会配角以画外音、电话另一端、第一人称手部、腿部/背影背景、柜台后声音出现，不等于主人身份；分镜与提示词写清谁入画、露多少、谁只出声，负向词只防多余无关人物。职业身份资产：穿戴版角色三视图（职业装、帽子、背带、随身箱包正/侧/背一致）作为身份资产，资产卡有「穿戴/文字锁定说明」，招牌/箱体Logo等剧情必需文字照资产、不可镜像乱码，无文字规则改为只禁无关文字/水印；车辆/大道具真实尺度。连续性账本：每镜 continuityState 字段（关键道具在谁手里/状态/位置、污渍破损是否保留、手机餐盒等颜色款式、金额数字），分镜图与视频任务包只带本镜相关连续性。分镜节奏：允许2–4秒对白镜/反应镜/插入镜，镜头类型字段（对白/反应/插入/动作/交代）+说话人+声音位置，切点落在台词转折与表情反应；经典档每镜至少5秒长镜不变；视频分组仍约10秒遵循最佳、组内可含多个短镜并写清切镜与每句说话人；复杂动作拆成可生成的动作段。声音与后期：生成视频仍无声无字幕供后期配音，任务包操作说明带逐句对白与口型时序、画外/电话/系统声标记、环境声与拟音清单（制片备注不进生成提示词正文，操作说明与生成提示词分离不变）；发布/导出包增加后期清单（多角色配音表、字幕时间轴、金额/招牌等图形特效、环境声）与对白表/伏笔账本文本。自检分档：经典档原有拦截不变；对白短剧档放行真实磨损、剧情配角、剧情文字、2–4秒短镜，反而拦截/提醒缺说话人、伏笔未回收、连续性矛盾（账本项变化无交接说明）、格式与提示词不一致、总时长与对白量不匹配；分镜图提示词继续精简（只画定格瞬间、只列本镜资产，不塞对白表全文）。界面手机优先、长表折叠、档位与格式一眼能懂。
 - 新建项目所有步骤内容为空，不带任何默认内容、示例角色、示例场景或预填文本，不预设任何特定宠物；第一步只上传三视图，不做识图、不显示锁定描述，形象以三视图为准。
 - 参考图优先、提示词不复述（重要）：只要生成时带了参考图（分镜图/视频任务包引用素材文件、质检带参考图），提示词里只写参考图路径/名称和「严格照参考图」，绝不把毛色、眼色、配饰、场景布局、道具外观这些锁定描述再抄一遍——参考图本身就是标准，复述是冗余还会和图打架。资产卡不设「锁定特征」描述框（第一步和资产步都不显示）：生成资产图本身时不靠一段孤立的文字定义，而是把剧本内容和成片想象稿作为故事上下文一起带给生图 AI，让它结合剧情判断这项资产到底是什么（见第5步）。空间内原生生图带不了参考像素时，生成当下才临时把参考图识图成描述带入，且只写一份、不重复。
 - 手机优先步骤向导：顶部进度（第几步/共9步），底部「上一步/下一步」，可跳回已完成步骤修改，自动保存、刷新恢复。视觉：暖象牙纸面 #f5f1ea、陶土橙 #c15f3c、衬线中文标题、发丝线、小圆角；无渐变无玻璃拟态。
@@ -826,7 +1006,7 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 图生图参考：空间生图接口不支持传入参考图片时，不要假装像素级参考；分镜图走上面的旁聊交接（素材落盘+提示词引用文件路径+助手直接保存分镜图+进分镜图步自动检测目录折叠已完成镜，不上传回填、不手动标记）。资产图在空间内用 Muse 原生生图；只有空间内生成带不了参考图像素时，才临时把参考图识图成描述带入（第一步上传三视图不识图）。封面和分镜图一样走旁聊交接（复制含素材完整路径的提示词、助手真参考资产文件生成、用户上传回填选定），不要在空间里生成封面、不要给封面候选标「与资产图一致」。设置页只留「拿去其他 Muse 用」一整块（复制建厂文本、导入项目 JSON），不要做生图参考方式/外部接口设置块，不要让用户填 Base URL/模型/API Key。
 - 「复制到其他 Muse」按钮：一键复制这整段建厂文本（不含 Key、账号、私人数据）；项目可导出/导入 JSON 跨 Muse 搬运。
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
-- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.4.2（2026-12-20，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.4.2.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
+- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.5.0（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.5.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间：
 
@@ -943,7 +1123,7 @@ export function App() {
   // 选题卡是为哪个主题生成的：主题改了/换了（清空、选灵感卡）旧卡就
   // 不再显示，点「AI想象」按新主题重新生成，不冒出上一主题的卡。
   const [aiOptionsFor, setAiOptionsFor] = useState("");
-  const [scriptPreview, setScriptPreview] = useState<{ script: string } | null>(null);
+  const [scriptPreview, setScriptPreview] = useState<{ script: string; dialogueLines: DialogueLine[]; setupPayoffs: SetupPayoff[] } | null>(null);
   const [visionPreview, setVisionPreview] = useState<{ vision: string } | null>(null);
   const [genBusyKeys, setGenBusyKeys] = useState<Set<string>>(new Set());
   /** 正在 AI 融合增强提示词的资产 id（融合完才开始生图）。 */
@@ -1186,6 +1366,9 @@ export function App() {
         direction: dirOverride ?? (inspireDir || "随机"),
         avoid: seenIdeasRef.current.slice(-36),
         petNames,
+        formatProfile: proj?.formatProfile ?? "classic",
+        aspectRatio: proj?.aspectRatio ?? "9:16",
+        targetDuration: proj?.targetDuration ?? 30,
       });
       if (data.ideas.length === 0) { setIdeasError("这次没想出灵感，再点一次试试。"); return; }
       seenIdeasRef.current = [...seenIdeasRef.current, ...data.ideas.map((i) => i.title)];
@@ -1240,7 +1423,10 @@ export function App() {
       .filter((a) => a.kind === "角色" && a.name.trim())
       .map((a) => a.name.trim()))];
     const lines = [
-      "抖音 9:16 萌宠短视频，萌宠自拍/三脚架/第三人称跟拍感，画面内无文字，字幕后期添加。",
+      isDramaProfile(proj)
+        ? `抖音职业对白短剧，${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"}，目标约${proj.targetDuration}秒；生成视频无声无字幕，台词与字幕后期手动配，剧情必需文字（招牌/Logo）照资产。`
+        : "抖音 9:16 萌宠短视频，萌宠自拍/三脚架/第三人称跟拍感，画面内无文字，字幕后期添加。",
+      isDramaProfile(proj) ? DRAMA_RULE : "",
       PET_PERSONA,
       petNames.length > 0
         ? `本项目已选定的萌宠：${petNames.join("、")}。选题/剧本/分镜/发布包里就用这些名字称呼它们，不要改名，也不要引入其他萌宠名字。`
@@ -1250,39 +1436,54 @@ export function App() {
       proj.topic && `选题：${proj.topic}`,
       proj.hook && `钩子：${proj.hook}`,
       proj.script && `剧本（一段完整故事）：${proj.script}`,
+      isDramaProfile(proj) && proj.dialogueLines.length > 0 && `对白表（下游分镜照此派生，不要另编台词）：\n${proj.dialogueLines.map((d, i) => `${i + 1}. ${d.speaker || "（未填说话人）"}（${d.channel}，约${d.seconds}秒${d.lipSync ? "，露嘴对口型" : "，不露嘴"}）：「${d.line}」${d.reaction ? ` 对方反应：${d.reaction}` : ""}`).join("\n")}`,
+      isDramaProfile(proj) && proj.setupPayoffs.length > 0 && `伏笔与回收/账本（结尾必须回收）：\n${proj.setupPayoffs.map((x, i) => `${i + 1}. 埋：${x.setup} → 收：${x.payoff}${x.timing ? `（时机：${x.timing}）` : ""}${x.ledger ? ` 账本：${x.ledger}` : ""}`).join("\n")}`,
       proj.vision.trim() && `成片想象稿（先想象后制作的依据，分镜/提示词都照它，不许另编一套）：${proj.vision.trim()}`,
       // 资产提取只依据剧本+想象稿（资产在分镜之前），不带分镜。
-      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 定格瞬间：${s.freezeMoment || "（未填写）"} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
+      kind !== "extract" && proj.shots.length > 0 && `分镜（共${proj.shots.length}镜）：\n${proj.shots.map((s, i) => `镜${i + 1} ${s.duration}秒${s.shotType ? ` 类型：${s.shotType}` : ""}${s.speaker ? ` 说话人：${s.speaker}（${s.dialogueChannel || "画内"}）` : ""} 景别/机位：${s.shotSize} 运镜：${s.camera || "（旧版简写，未单独写）"} 动作：${s.action} 定格瞬间：${s.freezeMoment || "（未填写）"} 神态：${s.expression || "（未填写）"} 场景：${s.scene} 衔接：${s.continuity}${s.continuityState ? ` 连续性：${s.continuityState}` : ""} 字幕「${s.subtitle}」声音：${s.sound}`).join("\n")}`,
       // 资产只报名字和是否已锁定图：没有锁定特征描述，形象以参考图为准，
       // 场景/道具的样子由剧本和分镜上下文决定。
-      ...proj.assets.map((a) => `资产[${a.kind}]${a.name || "未命名"}${a.imageId ? "（已锁定参考图）" : "（还没锁定图）"}`),
+      ...proj.assets.map((a) => `资产[${a.kind}]${a.name || "未命名"}${a.imageId ? "（已锁定参考图）" : "（还没锁定图）"}${a.lockNote.trim() ? ` 穿戴/文字锁定：${a.lockNote.trim()}` : ""}`),
       // 旧项目资产名只在资产提取时带、且只带场景/道具：给剧本/分镜里
       // 已出现的同一场景/道具沿用同名，资产步才能匹配复用旧图。角色
       // 名字绝不从宇宙库带——角色称呼只认本项目已选萌宠与剧本原文，
       // 选题/剧本/分镜/发布包更不带任何旧项目资产名。
       kind === "extract" && universeAssets.some((u) => u.kind !== "角色") && `之前项目已锁定的场景/道具（萌宠宇宙，只用于命名对齐：剧本/分镜里出现的同一场景/道具沿用这个名字不要换叫法，没出现的不要写进资产清单）：${[...new Map(universeAssets.filter((u) => u.kind !== "角色").map((u) => [`${u.kind}:${u.name}`, u])).values()].slice(0, 40).map((u) => `[${u.kind}]${u.name}`).join("、")}`,
     ].filter(Boolean);
-    return lines.join("\n").slice(0, 13500);
+    return lines.join("\n").slice(0, 13800);
   }, [proj, imagesById, universeAssets]);
 
   const aiGenerate = useCallback(async (kind: AiKind, brief: string, opts?: { preview?: boolean; keepVision?: boolean }) => {
     if (!proj || aiBusy) return;
     setAiBusy(kind);
     try {
-      const data: AiResult = await api.aiStage({ kind, template: "抖音萌宠短视频", brief, context: aiContext(kind) });
+      const data: AiResult = await api.aiStage({
+        kind, template: isDramaProfile(proj) ? "职业对白短剧" : "抖音萌宠短视频", brief, context: aiContext(kind),
+        formatProfile: proj.formatProfile, aspectRatio: proj.aspectRatio, targetDuration: proj.targetDuration,
+      });
       if (kind === "topic") {
         if (data.options.length === 0) { showToast("这次没生成出选题方向，再试一次"); return; }
         setAiOptions(data.options);
         setAiOptionsFor(proj.idea.trim());
       } else if (kind === "script") {
         if (!data.script.trim()) { showToast("这次没生成出故事，再试一次"); return; }
+        const dialogueLines = (data.dialogueLines ?? []).map((d) => mkDialogueLine({
+          speaker: d.speaker, line: d.line,
+          channel: (["画内", "画外", "电话", "系统提示"].includes(d.channel) ? d.channel : "画内") as DialogueLine["channel"],
+          seconds: Math.min(15, Math.max(1, Math.round(d.seconds) || 3)),
+          lipSync: d.lipSync, reaction: d.reaction,
+        }));
+        const setupPayoffs = (data.setupPayoffs ?? []).map((x) => mkSetupPayoff(x));
         if (opts?.preview) {
           // 重新生成先预览，用户确认才应用，不覆盖已改内容。
-          setScriptPreview({ script: data.script.trim() });
-          showToast("新故事已生成，先预览再决定用不用");
+          setScriptPreview({ script: data.script.trim(), dialogueLines, setupPayoffs });
+          showToast(isDramaProfile(proj) ? `新故事+对白表${dialogueLines.length}句+伏笔${setupPayoffs.length}条已生成，先预览再决定` : "新故事已生成，先预览再决定用不用");
         } else {
-          patch({ script: data.script.trim(), scenes: [] });
-          showToast("故事已写好，可直接改");
+          patch({
+            script: data.script.trim(), scenes: [],
+            ...(isDramaProfile(proj) ? { dialogueLines, setupPayoffs } : {}),
+          });
+          showToast(isDramaProfile(proj) ? `故事、对白表（${dialogueLines.length}句）和伏笔账本（${setupPayoffs.length}条）已写好，可直接改` : "故事已写好，可直接改");
         }
       } else if (kind === "vision") {
         if (!data.vision.trim()) { showToast("这次没想象出成片，再试一次"); return; }
@@ -1305,10 +1506,12 @@ export function App() {
           const keep = oldDone && old?.action === s.action;
           if (oldDone && !keep) flagged++;
           return mkShot({
-            // 长镜下限5秒、单镜上限30秒：AI 偶尔拆出碎镜也在这里收住。
-            duration: Math.min(30, Math.max(5, Math.round(s.duration) || 5)),
+            // 经典档长镜下限5秒；对白短剧档允许2–4秒反应/插入镜（下限2秒）。
+            duration: Math.min(30, Math.max(isDramaProfile(proj) ? 2 : 5, Math.round(s.duration) || 5)),
             shotSize: s.shotSize, camera: s.camera ?? "", expression: s.expression ?? "", action: s.action, freezeMoment: s.freezeMoment ?? "", scene: s.scene, continuity: s.continuity,
             subtitle: s.subtitle, sound: s.meow,
+            shotType: s.shotType ?? "", speaker: s.speaker ?? "",
+            dialogueChannel: s.dialogueChannel ?? "", continuityState: s.continuityState ?? "",
             keyframeImageId: old?.keyframeImageId ?? null,
             keyframeDone: oldDone,
             candidates: old?.candidates ?? [],
@@ -1318,7 +1521,7 @@ export function App() {
         // 先想象后制作：没现成想象稿时 AI 先想象再拆，想象稿一并存项目；
         // 按现有想象稿拆时不覆盖用户改过的想象稿。
         const vision = opts?.keepVision ? proj.vision : (data.vision.trim() || proj.vision);
-        patch({ shots, vision, shotsVisionSig: visionSigOf(vision) });
+        patch({ shots, vision, shotsVisionSig: visionSigOf(vision), shotsDramaSig: dramaSigOf(proj) });
         const totalSec = shots.reduce((sum, x) => sum + x.duration, 0);
         showToast(flagged > 0
           ? `已先想象成片再拆分镜（${shots.length}镜·约${totalSec}秒），${flagged} 镜动作变了、已保存的分镜图待确认`
@@ -1360,9 +1563,13 @@ export function App() {
         const existingRoleCount = proj.assets.filter((a) => a.kind === "角色").length;
         const extractedRoleCount = data.entities.filter((e) => e.category === "角色" && e.name.trim()).length;
         let roleBudget = Math.max(0, extractedRoleCount - existingRoleCount);
+        // 对白短剧档：穿戴版角色三视图是独立身份资产，已有裸三视图也允许补一张穿戴版卡。
+        const hasWornRole = proj.assets.some((a) => a.kind === "角色" && /穿戴|职业装/.test(a.name));
         const fresh = extracted
-          .filter((e) => e.category !== "角色" || (roleBudget > 0 ? (roleBudget--, true) : false))
-          .map((e) => mkAsset({ kind: e.category as Asset["kind"], name: e.name.trim() }));
+          .filter((e) => e.category !== "角色"
+            || (isDramaProfile(proj) && !hasWornRole && /穿戴|职业装/.test(e.name))
+            || (roleBudget > 0 ? (roleBudget--, true) : false))
+          .map((e) => mkAsset({ kind: e.category as Asset["kind"], name: e.name.trim(), lockNote: (e.lockNote ?? "").trim() }));
         patch({ assets: [...proj.assets, ...fresh], extractSig: assetBasisSig(proj) });
         showToast(fresh.length > 0
           ? `AI 已依据剧本+想象稿分析，新增 ${fresh.length} 张资产卡`
@@ -1389,13 +1596,13 @@ export function App() {
     // 重新生成走预览确认，按一段话新形态出。
     if (proj.step === 3 && (proj.topic.trim() || proj.idea.trim()) && !proj.script.trim() && !autoRanRef.current.has(key("script"))) {
       autoRanRef.current.add(key("script"));
-      void aiGenerate("script", SCRIPT_BRIEF);
+      void aiGenerate("script", scriptBriefFor(proj));
     }
     // 第四步成片想象：进入为空时自动想象成片写成想象稿；已有内容不
     // 自动覆盖，重新想象走预览确认。
     if (proj.step === 4 && proj.script.trim() && !proj.vision.trim() && !autoRanRef.current.has(key("vision"))) {
       autoRanRef.current.add(key("vision"));
-      void aiGenerate("vision", VISION_BRIEF);
+      void aiGenerate("vision", visionBriefFor(proj));
     }
     // 第五步资产锁定：依据剧本+想象稿自动分析角色/场景/道具建卡
     // （只补缺的，不依赖分镜）；剧本/想象稿没变过就不重复分析。
@@ -1407,10 +1614,7 @@ export function App() {
     // 第六步分镜拆解：按想象稿拆（想象稿在第4步已生成；没有就先想象再拆）。
     if (proj.step === 6 && proj.script.trim() && proj.shots.length === 0 && !autoRanRef.current.has(key("board"))) {
       autoRanRef.current.add(key("board"));
-      void aiGenerate("storyboard",
-        proj.vision.trim()
-          ? "按上下文已有的成片想象稿拆分镜：想象稿原样抄回不要改，分镜严格照想象稿的时间段、画面流、切镜点和表演拆。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写；场景名沿用已锁定资产的名字"
-          : "先想象后制作：先想象做好后的成片从头到尾的样子写成成片想象稿，再按想象稿拆分镜。分镜以5秒、10秒左右长镜为主、可更长甚至一镜到底（一次最多30秒），不拆3秒碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写，该夸张就夸张、该平静就平静",
+      void aiGenerate("storyboard", storyboardBriefFor(proj),
         { keepVision: Boolean(proj.vision.trim()) });
     }
     if (proj.step === 9 && proj.shots.length > 0 && !proj.publish.title && !autoRanRef.current.has(key("publish"))) {
@@ -1528,18 +1732,22 @@ export function App() {
     setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "loading", image: null, error: null }, { status: "loading", image: null, error: null }] }));
     try {
       const references = await buildRefPayload(opts.refs);
+      const drama = isDramaProfile(proj);
       const input: Parameters<typeof api.runGenerate>[0] = {
-        style: ASSET_STYLE,
+        style: drama ? DRAMA_ASSET_STYLE : ASSET_STYLE,
         prompt: opts.prompt,
         storyContext: opts.storyContext ?? "",
-        negative: ASSET_NEGATIVE,
+        negative: drama ? DRAMA_ASSET_NEGATIVE : ASSET_NEGATIVE,
         camera: opts.camera ?? "",
         scene: opts.scene ?? "",
         references,
         count: 2,
         purpose: opts.purpose,
         denoise: 0.35,
-        orientation: "portrait",
+        formatProfile: proj?.formatProfile ?? "classic",
+        orientation: drama
+          ? (opts.purpose === "asset-prop" ? "square" : proj?.aspectRatio === "16:9" ? "landscape" : "portrait")
+          : "portrait",
       };
       lastGenInputRef.current[opts.key] = input;
       const result = await api.runGenerate(input);
@@ -1564,7 +1772,7 @@ export function App() {
     } finally {
       markGen(opts.key, false);
     }
-  }, [genBusyKeys, markGen, buildRefPayload, invalidate, showToast]);
+  }, [genBusyKeys, markGen, buildRefPayload, invalidate, showToast, proj]);
 
   const retrySlot = useCallback(async (key: string, variation: number, onCandidates: (ids: number[]) => void) => {
     const input = lastGenInputRef.current[key];
@@ -2509,15 +2717,25 @@ export function App() {
     // 角色重新生成三视图时带它自己已有的三视图合图作参考；场景/道具不带任何参考图，避免串入角色，样子由故事上下文定。
     const ownImg = asset.kind === "角色" ? imgOf(asset.imageId) : null;
     const refs = ownImg ? [{ img: ownImg, refType: "角色三视图参考", note: "同一只萌宠的三视图合图，形象严格照此图" }] : [];
-    const prompt = asset.kind === "角色"
+    const drama = isDramaProfile(proj);
+    const lockSection = asset.lockNote.trim()
+      ? ` LOCK NOTE (must follow exactly): ${asset.lockNote.trim()} — worn outfit/hat/straps/bag identical in front, side and back views; any story-required signage or logo lettering spelled exactly as written there, readable, never mirrored, never garbled.`
+      : "";
+    const classicPrompt = asset.kind === "角色"
       ? ownImg
         ? `A three-view character reference sheet of the SAME real pet as the reference image: the same single real animal shown from front, side and back in one image, full body each view, identical to the reference. Each view shows a clean, groomed, photorealistic living pet — fluffy well-kept fur with individual strands, bright clear eyes with real reflections, clean nose and paw texture — like a polished character reference sheet on a clean cream/off-white background in bright, soft daylight, never a 3D model, plush toy or illustration, and never dirty, matted or shabby. This character is a little person living a full human life; identity and anatomy follow the reference exactly.`
         : `A three-view character reference sheet of the pet character "${asset.name || "the pet"}" from the story in the context below: the SAME single real animal shown from front, side and back in one image, full body each view. Each view shows a clean, groomed, photorealistic living pet — fluffy well-kept fur with individual strands, bright clear eyes with real reflections, clean nose and paw texture — like a polished character reference sheet on a clean cream/off-white background in bright, soft daylight, never a 3D model, plush toy or illustration, and never dirty, matted or shabby. This character is a little person living a full human life; species, age and look must fit who this character is in the story.`
       : asset.kind === "场景"
         ? `The empty location "${asset.name}" exactly as this story needs it (see story context below): a clean, bright, tidy photorealistic image of this place, wide vertical shot of the empty space, nobody in it. It is a real human-life place at real scale, not a pet corner or miniature set, presented in bright cream home-magazine / showroom style: cream and off-white walls, light wood floor and furniture, cream fabric with one soft mustard-yellow accent, jute or natural-fiber textures, sheer white curtains where there are windows, bright soft daylight slanting in, a thin wood-framed abstract picture and a green plant in the corner where they fit the place, fresh low-saturation colors, brand-new furniture with clean surfaces and everything neatly in place — photorealistic, not a CGI or interior-design render, and NO clutter, scuffs, stains, wear or traces of use making it look shabby. Adapt the cream bright tone to the place type; do not force living-room furniture into a place that is not a living room. Layout, furniture, props that belong to the place, light and time of day must match how the script and the finished-film vision use this location.`
         : `The single prop "${asset.name}" exactly as this story needs it (see story context below): a clean, polished product-reference photo of this one real object in the same bright cream tone, centered, the whole object clearly visible on a clean cream/off-white background or light wood surface in bright, soft daylight with a gentle soft shadow. It is the real human-life object at the scale the story requires, never a pet-toy or miniature version unless the story explicitly says so; show it in clean, brand-new condition with crisp material texture, clear details and fresh low-saturation colors — not a 3D render, plastic replica, or a worn, shabby used item (unless the story explicitly says it is old/worn). Its form, size, scale and material must match its role in the story.`;
+    const dramaPrompt = asset.kind === "角色"
+      ? `A WORN-IDENTITY three-view character reference sheet of "${asset.name || "the pet"}" from the story below: the SAME single real pet shown from front, side and back in one image, full body each view, wearing its full work outfit exactly as the story requires (uniform, hat, straps, carried box/bag — identical outfit, colors and logo lettering in all three views, back view shows the box/bag and any back lettering correctly, never mirrored). Photorealistic living pet with real fur strands and real fabric texture, plain neutral background, even daylight so the outfit reads clearly; never a 3D model, plush toy or illustration. Identity follows the reference image if one is given; the outfit is part of the identity and must not change between views.`
+      : asset.kind === "场景"
+        ? `The empty real location "${asset.name}" exactly as this story needs it (see story context below): a photorealistic wide ${proj?.aspectRatio === "16:9" ? "horizontal 16:9" : "vertical"} shot of this lived-in place, nobody in it. Keep its real character: everyday traces and moderate wear stay (scuffed or cracked walls, old tiles, rusted rails, worn furniture, menu boards, stickers, daily objects in place) — honest and readable, never showroom-new, never dirty chaos, never poverty spectacle. Real available light as the story uses it (stairwell window light, shop tube light, street daylight). Any story-required signage/menu lettering exactly as the story specifies, readable, never mirrored or garbled. Layout and time of day match the script and vision.`
+        : `The single prop "${asset.name}" exactly as this story needs it (see story context below): a photorealistic reference photo of this one real object, whole object clearly visible on a plain neutral background in even daylight. Real human-life scale (a vehicle is a full-size vehicle, never a toy/miniature unless the story says so); condition as the story requires — everyday wear, scuffs or stains stay if the story has them. Any logo/signage lettering on it spelled exactly as specified, readable, never mirrored, never garbled.`;
+    const prompt = (drama ? dramaPrompt : classicPrompt) + lockSection;
     const enhanceSection = opts?.enhanceText?.trim()
-      ? ` USER ENHANCEMENT (the user was not satisfied with previous results and explicitly asked for this — follow it precisely and make the change clearly visible): ${opts.enhancedFragment?.trim() || opts.enhanceText.trim()} (user's original words: "${opts.enhanceText.trim()}"). This enhancement changes look/details only; the bright cream home-magazine asset style and the isolation rule above still apply absolutely (if the enhancement asks for cartoon/CGI/plastic looks, render the closest clean photorealistic version instead; worn, shabby or messy only if the user explicitly asked for that condition)${asset.kind === "场景" ? " — the scene stays EMPTY, no cat/animal/person may appear because of the enhancement" : asset.kind === "角色" ? " — still one single pet in a front/side/back three-view sheet" : " — still only this single prop on a clean background"}.`
+      ? ` USER ENHANCEMENT (the user was not satisfied with previous results and explicitly asked for this — follow it precisely and make the change clearly visible): ${opts.enhancedFragment?.trim() || opts.enhanceText.trim()} (user's original words: "${opts.enhanceText.trim()}"). This enhancement changes look/details only; ${drama ? "the real-location lived-in look, worn-identity consistency and story-required lettering rules" : "the bright cream home-magazine asset style"} and the isolation rule above still apply absolutely (if the enhancement asks for cartoon/CGI/plastic looks, render the closest photorealistic version instead)${asset.kind === "场景" ? " — the scene stays EMPTY, no cat/animal/person may appear because of the enhancement" : asset.kind === "角色" ? " — still one single pet in a front/side/back three-view sheet" : " — still only this single prop on a clean background"}.`
       : "";
     return generate2({
       key, purpose, prompt: prompt + enhanceSection, refs, quiet: opts?.quiet,
@@ -2629,10 +2847,12 @@ export function App() {
     try {
       const data = await api.aiStage({
         kind: "enhance",
-        template: "抖音萌宠短视频",
+        template: isDramaProfile(proj) ? "职业对白短剧" : "抖音萌宠短视频",
         brief: text,
+        formatProfile: proj.formatProfile, aspectRatio: proj.aspectRatio, targetDuration: proj.targetDuration,
         context: [
-          `要增强的资产：[${asset.kind}] ${asset.name || "未命名"}${asset.imageId ? "（已有锁定参考图）" : "（还没锁定图）"}`,
+          isDramaProfile(proj) ? DRAMA_RULE : "",
+          `要增强的资产：[${asset.kind}] ${asset.name || "未命名"}${asset.imageId ? "（已有锁定参考图）" : "（还没锁定图）"}${asset.lockNote.trim() ? ` 穿戴/文字锁定：${asset.lockNote.trim()}` : ""}`,
           proj.topic && `选题：${proj.topic}`,
           proj.script.trim() && `剧本：${proj.script.trim()}`,
           proj.vision.trim() && `成片想象稿：${proj.vision.trim()}`,
@@ -2685,10 +2905,14 @@ export function App() {
       "【生图提示词】",
       `封面瞬间：${proj.hook || proj.publish.title || proj.topic || proj.idea || "萌宠最抓眼的一个瞬间"}，只画这一个瞬间、一个场景。封面取全片情绪最强的一帧（高潮/兑现前一秒的表情动作最抓眼），画面留悬念、不要把结局兑现画满，封面大字后期排版只给一半信息逼人点进来。`,
       `参考资产：${assets.map((e) => `${e.code} ${e.name || "未命名"}`).join("、") || "（无）"}${refShot ? `、${shotCode(refShot.shot, refShot.index)} 分镜图构图` : ""}。角色三视图取对应角度，不要把多个角度画进同一张。`,
-      `构图：9:16竖屏，萌宠主体突出占画面大半、看向镜头，上方留干净空间给封面大字后期排版。机位约在萌宠眼睛高度、略高于它一点，手机距主体约0.6–1.5米。${REAL_PHONE_STYLE}`,
+      isDramaProfile(proj)
+        ? `构图：${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"}，职业身份一眼可读（穿戴版装束、随身箱包、真实地点背景），主体突出、留封面大字后期排版空间。${REAL_LOCATION_STYLE}`
+        : `构图：9:16竖屏，萌宠主体突出占画面大半、看向镜头，上方留干净空间给封面大字后期排版。机位约在萌宠眼睛高度、略高于它一点，手机距主体约0.6–1.5米。${REAL_PHONE_STYLE}`,
       "神态：全片情绪最强的那一档，表情抓眼、动作有张力，像真人封面一样有表现力；眼神可直视镜头制造钩子。",
-      "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；no subtitles, no captions, no on-screen text, no watermark, no logo，画面里没有任何文字（封面大字后期排版），无多余动物和人物。",
-      `负向词：${NEGATIVE}, changed identity, different pet, extra animals, extra people, collage, split screen`,
+      isDramaProfile(proj)
+        ? "身份照参考图：毛色、体型、眼色、穿戴装束、场景、道具严格照参考图；招牌/箱体Logo等剧情文字照资产、不可镜像乱码，no subtitles, no captions, no watermark, no unrelated text（封面大字后期排版），无多余无关人物。"
+        : "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；no subtitles, no captions, no on-screen text, no watermark, no logo，画面里没有任何文字（封面大字后期排版），无多余动物和人物。",
+      `负向词：${isDramaProfile(proj) ? DRAMA_NEGATIVE : NEGATIVE}, changed identity, different pet, extra animals, collage, split screen`,
     ];
     return lines.join("\n");
   };
@@ -2720,10 +2944,14 @@ export function App() {
   };
   const shotData = (shot: Shot, index: number) => ({
     // 想象稿进签名：改想象稿或分镜，已复制的下游提示词都标过期。
+    // 对白短剧档再含档位/格式/对白表账本签名，改对白表下游标过期。
     vision: visionSigOf(proj?.vision ?? ""),
+    drama: proj ? dramaSigOf(proj) : "",
     code: shotCode(shot, index), duration: shot.duration, shotSize: shot.shotSize,
     camera: shot.camera, expression: shot.expression, action: shot.action, freezeMoment: shot.freezeMoment,
     scene: shot.scene, continuity: shot.continuity, subtitle: shot.subtitle, sound: shot.sound,
+    shotType: shot.shotType, speaker: shot.speaker,
+    dialogueChannel: shot.dialogueChannel, continuityState: shot.continuityState,
     refs: lockedRefsForShot(shot).map((r) => `${r.code}:${r.path}`),
   });
   const shotSig = (shot: Shot, index: number): string => hashStr(JSON.stringify(shotData(shot, index)));
@@ -2880,7 +3108,7 @@ export function App() {
       if (!s.freezeMoment.trim()) noFreeze++;
       if (expressionConflict(s)) exprConflict++;
       if (!s.subtitle.trim()) noSubtitle++;
-      else if (s.subtitle.trim().length > 14) warn(`${label}后期字幕稿「${s.subtitle.trim()}」偏长（${s.subtitle.trim().length}字），后期手动加字幕建议≤12字。`);
+      else if (s.subtitle.trim().length > (isDramaProfile(proj) ? 22 : 14)) warn(`${label}后期字幕稿「${s.subtitle.trim()}」偏长（${s.subtitle.trim().length}字），后期手动加字幕建议${isDramaProfile(proj) ? "一句台词一行、≤20字" : "≤12字"}。`);
       if (!s.sound.trim()) noSound++;
       if (s.scene.trim() && !lockedRefsForShot(s).some((r) => r.label.startsWith("场景"))) noSceneRef++;
       if (!shotDoneAt(s, i)) missingKf++;
@@ -2897,7 +3125,7 @@ export function App() {
     if (badFormat > 0) warn(`有 ${badFormat} 镜神态没写具体面部动作，可点「AI一键补神态+定格瞬间」重写成情绪+面部/身体动作+变化。`);
     if (noFreeze > 0) warn(`有 ${noFreeze} 镜还没填定格瞬间——分镜图只画定格那一瞬间，点「AI一键补神态+定格瞬间」补，或在分镜步逐镜手填。`);
     if (exprConflict > 0) warn(`有 ${exprConflict} 镜神态与无表情标记矛盾——分镜图已以定格瞬间状态为准，建议回分镜步修正神态字段。`);
-    if (shortShots > 0) warn(`有 ${shortShots} 镜短于5秒——分镜以5秒、10秒左右长镜为主，能合并成一镜的建议回第6步合并或重新拆，别拆碎镜。`);
+    if (shortShots > 0 && !isDramaProfile(proj)) warn(`有 ${shortShots} 镜短于5秒——分镜以5秒、10秒左右长镜为主，能合并成一镜的建议回第6步合并或重新拆，别拆碎镜。`);
     if (strongWideShots > 0) warn(`有 ${strongWideShots} 镜神态强度4-5但景别不是近景/特写——确认脸部表演在这个景别里看得清，看不清就回分镜步推近。`);
     if (!proj.vision.trim()) warn("还没有成片想象稿——回第4步成片想象先想象成片，分镜图/视频提示词以想象稿+分镜为据才统一。");
     else if (proj.shotsVisionSig !== visionSigOf(proj.vision)) warn("想象稿已改、分镜还没按新想象稿重拆，下游提示词与想象稿可能对不上，建议回第6步重新拆。");
@@ -2911,6 +3139,62 @@ export function App() {
         warn(`镜${i + 1}（${shotCode(s, i)}）${s.duration}秒里塞了 ${actionSteps} 段动作——长镜只适合单一连续动作，动作多建议拆到约10秒一镜/一组，提示词遵循更好。`);
       }
     });
+    /* 职业对白短剧档自检（v1.5.0）：真实磨损/剧情配角/剧情文字/
+       2–4秒短镜一律放行；拦缺说话人、伏笔未回收、连续性矛盾、
+       格式不一致、总时长与对白量不匹配。 */
+    if (isDramaProfile(proj)) {
+      proj.shots.forEach((x, i) => {
+        const label = `镜${i + 1}（${shotCode(x, i)}）`;
+        const hasLine = Boolean(x.subtitle.trim()) || x.shotType === "对白";
+        if (hasLine && !x.speaker.trim()) err(`对白自检：${label}有台词但缺说话人——回第6步给这一镜填说话人（谁说、画内/画外/电话/系统提示），后期配音和口型都靠它。`);
+        if (hasLine && x.speaker.trim() && !x.dialogueChannel.trim()) warn(`对白自检：${label}说话人「${x.speaker.trim()}」没标声音位置（画内/画外/电话/系统提示），任务包口型与入画会含糊。`);
+        if (x.duration < 2) warn(`对白自检：${label}只有 ${x.duration} 秒——反应/插入镜也建议至少2秒，太短演不完。`);
+        if (proj.aspectRatio === "16:9" && /竖屏/.test(x.shotSize)) warn(`格式自检：${label}景别写了「竖屏」，但项目是16:9横屏——改成横屏构图说法，提示词格式才一致。`);
+        if (proj.aspectRatio === "9:16" && /横屏/.test(x.shotSize)) warn(`格式自检：${label}景别写了「横屏」，但项目是9:16竖屏——改成竖屏构图说法。`);
+      });
+      const noType = proj.shots.filter((x) => !x.shotType.trim()).length;
+      if (noType > 0) warn(`对白自检：有 ${noType} 镜没标镜头类型（对白/反应/插入/动作/交代），切点节奏不好核对。`);
+      const noContinuity = proj.shots.filter((x) => !x.continuityState.trim()).length;
+      if (noContinuity > 0) warn(`连续性自检：有 ${noContinuity} 镜没填连续性账本（道具在谁手里/状态/位置、污渍破损、颜色款式、金额数字），跨镜容易穿帮。`);
+      // 连续性矛盾：同一账本项的值变了、但本镜动作/衔接没提这个项或交接动作。
+      const ledgerOf = (x: Shot): Array<[string, string]> =>
+        x.continuityState.split(/[；;]/).map((part) => {
+          const m = part.match(/^\s*([^=：:]{1,12})[=：:]\s*(.+)$/);
+          return m ? [m[1]!.trim(), m[2]!.trim()] as [string, string] : null;
+        }).filter((v): v is [string, string] => Boolean(v));
+      const lastLedger = new Map<string, { value: string; shotNo: number }>();
+      proj.shots.forEach((x, i) => {
+        for (const [key, value] of ledgerOf(x)) {
+          const prev = lastLedger.get(key);
+          if (prev && prev.value !== value) {
+            const explained = `${x.action} ${x.continuity} ${x.freezeMoment}`.includes(key)
+              || /给|接|递|放|拿|洒|扣|罚|赚|付|收|扔|破|脏|换|交|送|买|卖/.test(`${x.action} ${x.continuity}`);
+            if (!explained) {
+              err(`连续性自检：镜${i + 1}（${shotCode(x, i)}）「${key}」从镜${prev.shotNo}的「${prev.value}」变成「${value}」，但这一镜动作/衔接没写交接或变化——要么在动作里写清怎么变的，要么改账本对齐。`);
+            }
+          }
+          lastLedger.set(key, { value, shotNo: i + 1 });
+        }
+      });
+      if (proj.dialogueLines.length === 0) warn("对白自检：对白表还是空的——回第3步生成或手填对白表，分镜和后期配音都以它为准。");
+      proj.dialogueLines.forEach((d, i) => {
+        if (!d.speaker.trim() || !d.line.trim()) err(`对白自检：对白表第${i + 1}句缺${!d.speaker.trim() ? "说话人" : "台词"}——回第3步补齐再复制。`);
+      });
+      if (proj.setupPayoffs.length === 0) warn("伏笔自检：伏笔与回收/账本还是空的——对白短剧结尾要回收主要伏笔，回第3步补上。");
+      proj.setupPayoffs.forEach((x, i) => {
+        if (x.setup.trim() && !x.payoff.trim()) err(`伏笔自检：第${i + 1}条伏笔「${x.setup.trim()}」没有回收——回第3步写清在哪回收、数字/道具状态怎么闭环。`);
+      });
+      if (proj.shotsDramaSig && proj.shotsDramaSig !== dramaSigOf(proj)) {
+        warn("对白表/账本/格式已改，分镜还是按旧版拆的——已复制的任务包标过期，建议回第6步按新对白表重新拆或逐镜对齐说话人。");
+      }
+      const dialogueSec = proj.dialogueLines.reduce((sum, d) => sum + (d.seconds || 0), 0);
+      if (dialogueSec > 0 && dialogueSec > totalSec) {
+        err(`时长自检：对白表预估共约${dialogueSec}秒，超过分镜总时长 ${totalSec} 秒——台词说不完，删句、加快语速标注或加长分镜。`);
+      }
+      if (Math.abs(totalSec - proj.targetDuration) > Math.max(15, proj.targetDuration * 0.3)) {
+        warn(`时长自检：分镜总时长 ${totalSec} 秒与目标约${proj.targetDuration}秒差较多——确认是内容需要，还是回第6步增删镜对齐。`);
+      }
+    }
     /* 剧本/分镜最佳实践自检（v1.4.0）：钩子/新信息/景别曲线/兑现/
        节奏密度/抽象词，只提醒不拦复制（语义判断最终靠人确认）。 */
     const sizeCat = (shotSize: string): string =>
@@ -2951,9 +3235,9 @@ export function App() {
     }
     const narrativePoints = proj.shots.reduce((sum, x) =>
       sum + Math.max(1, x.action.split(/→|->/).filter((y) => y.trim()).length), 0);
-    const densityRange = totalSec <= 18 ? [4, 6] : totalSec <= 40 ? [7, 10] : totalSec <= 65 ? [10, 15] : null;
+    const densityRange = isDramaProfile(proj) ? (totalSec <= 75 ? [14, 24] : totalSec <= 105 ? [20, 34] : [26, 44]) : totalSec <= 18 ? [4, 6] : totalSec <= 40 ? [7, 10] : totalSec <= 65 ? [10, 15] : null;
     if (densityRange && narrativePoints < densityRange[0]!) {
-      warn(`节奏密度偏低：总时长 ${totalSec} 秒只有约 ${narrativePoints} 个叙事点（参考 ${densityRange[0]}-${densityRange[1]} 个）——不用切碎镜，往长镜里加递进动作点/反应点，或缩短总时长。`);
+      warn(`节奏密度偏低：总时长 ${totalSec} 秒只有约 ${narrativePoints} 个叙事点（参考 ${densityRange[0]}-${densityRange[1]} 个）——${isDramaProfile(proj) ? "对白短剧靠台词与反应推进，加对白/反应/插入镜或缩短总时长。" : "不用切碎镜，往长镜里加递进动作点/反应点，或缩短总时长。"}`);
     } else if (densityRange && narrativePoints > densityRange[1]! + 3) {
       warn(`节奏密度偏高：总时长 ${totalSec} 秒塞了约 ${narrativePoints} 个叙事点（参考 ${densityRange[0]}-${densityRange[1]} 个）——动作可能演不完，合并同类点或拆成约10秒一组。`);
     }
@@ -3005,11 +3289,21 @@ export function App() {
       "【生图提示词】",
       `定格瞬间：${cleanVisibleText(freezeMomentOf(shot) || shot.action)}。只画这一个瞬间、一个场景，不要拼贴分屏。`,
       `参考资产：${refs.map((r) => `${r.code} ${r.label}`).join("、") || "（无）"}。角色三视图取对应角度，不要把多个角度画进同一张；没列的道具不要出现。`,
-      `构图：${shot.shotSize || "中景"}，9:16竖屏，主体占比明确、不贴边，画面下方预留字幕安全区（关键表情和动作不要落在最底部）。${phoneFramingOf(shot)}${REAL_PHONE_STYLE}`,
+      isDramaProfile(proj)
+        ? `构图：${shot.shotSize || "中景"}，${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏（用横向空间交代地点与人物关系，建筑/街道可低角度显高度差）" : "竖屏"}，主体占比明确、不贴边，画面下方预留字幕安全区。${phoneFramingOf(shot)}${REAL_LOCATION_STYLE}`
+        : `构图：${shot.shotSize || "中景"}，9:16竖屏，主体占比明确、不贴边，画面下方预留字幕安全区（关键表情和动作不要落在最底部）。${phoneFramingOf(shot)}${REAL_PHONE_STYLE}`,
       `神态：${cleanVisibleText(freezeExpressionState(shot))}。`,
+      ...(isDramaProfile(proj) && shot.continuityState.trim()
+        ? [`本镜连续性（只带这一镜的）：${cleanVisibleText(shot.continuityState.trim())}。道具持有者、位置、污渍破损、颜色款式、金额数字照此，不要无故复原或换样。`]
+        : []),
+      ...(isDramaProfile(proj) && (shot.speaker.trim() || shot.dialogueChannel.trim())
+        ? [`入画与口型：${shot.speaker.trim() || "主角"}${shot.dialogueChannel ? `（${shot.dialogueChannel}）` : ""}${shot.dialogueChannel === "画外" || shot.dialogueChannel === "电话" || shot.dialogueChannel === "系统提示" ? "——这一镜不露脸，只按定格瞬间露手部/背影或完全不入画，听者反应是画面主体" : "——嘴巴停在张嘴表演的定格状态"}；剧情配角只露定格瞬间写明的部分（手部/腿部/背影），不多加无关人物。`]
+        : []),
       ...(mood ? [`氛围：${cleanVisibleText(mood)}`] : []),
-      "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；表情和动作按上面的神态与定格瞬间演。no subtitles, no captions, no on-screen text, no watermark, no logo，画面里没有任何文字，无多余动物和人物，爪子耳朵尾巴完整。",
-      `负向词：${NEGATIVE}, changed identity, different pet, extra animals, extra people, collage, split screen`,
+      isDramaProfile(proj)
+        ? "身份照参考图：毛色、体型、眼色、穿戴装束、场景、道具严格照参考图；表情和动作按上面的神态与定格瞬间演。招牌/箱体Logo等剧情文字照资产、清晰可读、不可镜像乱码；no subtitles, no captions, no watermark, no unrelated text，无多余无关人物，爪子耳朵尾巴完整。"
+        : "身份照参考图：毛色、体型、眼色、配饰、场景、道具严格照参考图；表情和动作按上面的神态与定格瞬间演。no subtitles, no captions, no on-screen text, no watermark, no logo，画面里没有任何文字，无多余动物和人物，爪子耳朵尾巴完整。",
+      `负向词：${isDramaProfile(proj) ? DRAMA_NEGATIVE : NEGATIVE}, changed identity, different pet, extra animals, collage, split screen`,
     ];
     return lines.join("\n");
   };
@@ -3081,6 +3375,7 @@ export function App() {
       .map((r) => byCode.get(r.code))
       .filter((a): a is VideoAttachment => Boolean(a));
     const voice = directionDef(proj.direction)?.voice;
+    const drama = isDramaProfile(proj);
     const cleanVisible = cleanVisibleText;
     const sameScene = Boolean(nextShot && shot.scene && nextShot.scene
       && (shot.scene === nextShot.scene || shot.scene.includes(nextShot.scene) || nextShot.scene.includes(shot.scene)));
@@ -3099,10 +3394,12 @@ export function App() {
           : `变化在动作触发点上发生，眉眼、眼神、嘴巴、脸颊、歪头、胡须、耳位、手势和身体姿态演到位，落点停在「${expressionEmotion(shot)}」${nextShot ? `，接向下一镜「${expressionEmotion(nextShot)}」` : ""}。`}`
         : "神态表演：按动作和剧情正常演这一刻的情绪与身体动作。",
       propAtts.length > 0 && `道具连续性：${propAtts.map((a) => `「${a.name}」from ${a.label}`).join("、")}——${isFirstInGroup ? "本镜开头它们的状态照开场帧与动作" : "本镜开头它们的状态与上一镜结尾一致"}（位置/拿法/完好程度按动作），全程在画面里保持同一件、同一状态，状态变化只按动作发生，不消失、不换样、不无故复原。`,
+      drama && shot.continuityState.trim() && `连续性账本（本镜）：${cleanVisible(shot.continuityState.trim())}——持有者、位置、污渍破损、颜色款式、金额数字全程照此，变化只按动作发生，不无故复原。`,
+      drama && (shot.speaker.trim() || shot.shotType.trim()) && `口型与入画：${shot.shotType ? `这一镜是${shot.shotType === "对白" ? "口型镜" : `${shot.shotType}镜`}；` : ""}${shot.speaker.trim() ? `口型主体「${shot.speaker.trim()}」${shot.dialogueChannel ? `（${shot.dialogueChannel}）` : ""}` : "无口型主体"}${shot.dialogueChannel === "画外" || shot.dialogueChannel === "电话" || shot.dialogueChannel === "系统提示" ? "不露脸：只按动作露手部/背影或不入画，画面给听者反应，嘴巴不出现" : "嘴巴在这一镜时长内按句长自然开合、停顿、换气，表情随情绪演"}；全程不出任何声音。剧情配角只露动作写明的部分（手部/腿部/背影），不多加无关人物。`,
       shot.camera.trim() && `景别运镜：${cleanVisible(shot.shotSize || "中景")}；${cleanVisible(shot.camera.trim())}（一个时间段一个清晰运镜，与动作匹配：快速动作时运镜放稳放宽保细节，大动作不配过快运镜；画面下方留字幕安全区、保持空净）。`,
       shot.continuity && `衔接：${cleanVisible(shot.continuity)}`,
       `切镜：${transition}`,
-      voice && `口型表演（无声）：这一镜嘴巴按${voice === "sing" ? "演唱" : "交谈"}的节奏自然开合、停顿、换气，表情和身体律动随情绪演，像正在${voice === "sing" ? "表演一首歌" : "和人交谈"}；但全程不出任何声音，不要发出人声。`,
+      voice && !drama && `口型表演（无声）：这一镜嘴巴按${voice === "sing" ? "演唱" : "交谈"}的节奏自然开合、停顿、换气，表情和身体律动随情绪演，像正在${voice === "sing" ? "表演一首歌" : "和人交谈"}；但全程不出任何声音，不要发出人声。`,
     ].filter(Boolean).join("\n");
   };
 
@@ -3121,7 +3418,7 @@ export function App() {
     // 后期稿（v1.4.2）：台词/歌词/叫声/字幕只进操作说明，供用户
     // 后期手动配声音和字幕；干净生成提示词里一个字都不出现。
     const lines: string[] = [
-      `《${projectTitle}》第${group}组视频生成任务（抖音9:16萌宠短视频，整组一条视频，约${g.seconds}秒）`,
+      `《${projectTitle}》第${group}组视频生成任务（${isDramaProfile(proj) ? `职业对白短剧 ${proj.aspectRatio}，全片约${proj.targetDuration}秒` : "抖音9:16萌宠短视频"}，整组一条视频，约${g.seconds}秒）`,
       "",
       "【给助手的操作说明】（这一段不要粘进视频生成提示词）",
       `项目素材目录：${projectDir(projectId)}。分镜签名 ${groupSig(group)}——想象稿或分镜改过后这份任务包作废，以工作台最新复制的为准。`,
@@ -3135,25 +3432,40 @@ export function App() {
       g.seconds > 20
         ? `时长提醒：本组 ${g.seconds} 秒超过20秒，模型可能自行加跳切；提示词已逐镜写明开场帧与切镜点。若这一组其实是单一连续动作想一镜到底，生成时把格式行改成 one continuous shot, no cuts 并删掉切镜行；动作很多时建议回工作台拆成约10秒一组（约10秒是提示词遵循最佳区间）。`
         : "时长说明：约10秒是提示词遵循最佳区间；长镜只适合单一连续动作，动作多的一组建议拆成约10秒一组生成。",
-      `无声无字幕说明（重要）：生成的视频不要任何角色声音——萌宠叫声、说话、唱歌、旁白、音乐全不要${voice ? "，唱歌/说话方向也一样，画面只保留张嘴口型表演、不出声" : ""}；也不要字幕和任何画面文字。各种角色的声音和字幕由我后期手动配。下面的后期稿不要粘进生成提示词、不要附声音参考、不要让模型配音或上字幕；生成提示词已写 silent audio track + no subtitles。`,
+      isDramaProfile(proj)
+        ? "无声无字幕说明（重要）：生成的视频不要任何角色声音——对白、叫声、旁白、音乐全不要，画面只保留张嘴口型表演与反应、不出声；不要字幕和无关画面文字，招牌/箱体Logo等剧情文字照资产、不可镜像乱码。多角色配音、字幕、金额特效和环境声由我后期手动配。下面的对白与后期稿不要粘进生成提示词、不要附声音参考、不要让模型配音或上字幕；生成提示词已写 silent audio track + no subtitles。"
+        : `无声无字幕说明（重要）：生成的视频不要任何角色声音——萌宠叫声、说话、唱歌、旁白、音乐全不要${voice ? "，唱歌/说话方向也一样，画面只保留张嘴口型表演、不出声" : ""}；也不要字幕和任何画面文字。各种角色的声音和字幕由我后期手动配。下面的后期稿不要粘进生成提示词、不要附声音参考、不要让模型配音或上字幕；生成提示词已写 silent audio track + no subtitles。`,
       proj.vision.trim() && `背景（制片备注，不要粘进提示词）：成片想象稿——${proj.vision.trim()}`,
-      `背景（制片备注，不要粘进提示词）：全组情绪弧线 ${g.shots.map((s) => expressionEmotion(s)).join(" → ")}；萌宠像人一样过完整人类生活、独立自主，镜头后的人不入画、不提主人身份；身份（毛色花纹/体型/眼色/配饰）照参考图不变，表情动作按每镜神态演，演错演没算失败重做。`,
-      "后期配音与字幕稿（制片备注，我后期手动配声音和字幕，不要粘进提示词）：",
-      ...g.shots.map((shot, i) => `- ${starts[i] ?? 0}–${(starts[i] ?? 0) + shot.duration}秒：字幕${voice ? "/台词歌词" : ""}「${shot.subtitle || "（无）"}」${shot.sound.trim() ? `；声音：${shot.sound.trim()}` : "；声音：（无）"}`),
+      isDramaProfile(proj)
+        ? `背景（制片备注，不要粘进提示词）：全组情绪弧线 ${g.shots.map((s) => expressionEmotion(s)).join(" → ")}；职业对白短剧，社会配角以画外音/电话/手部/背影出现、不提主人身份；穿戴身份与剧情文字照参考资产不变，表情动作按每镜神态演。${proj.setupPayoffs.length > 0 ? `伏笔账本：${proj.setupPayoffs.map((x) => `埋「${x.setup}」→收「${x.payoff}」${x.ledger ? `（${x.ledger}）` : ""}`).join("；")}。` : ""}`
+        : `背景（制片备注，不要粘进提示词）：全组情绪弧线 ${g.shots.map((s) => expressionEmotion(s)).join(" → ")}；萌宠像人一样过完整人类生活、独立自主，镜头后的人不入画、不提主人身份；身份（毛色花纹/体型/眼色/配饰）照参考图不变，表情动作按每镜神态演，演错演没算失败重做。`,
+      isDramaProfile(proj)
+        ? "逐句对白与口型时序（制片备注，我后期手动配音加字幕，不要粘进提示词）："
+        : "后期配音与字幕稿（制片备注，我后期手动配声音和字幕，不要粘进提示词）：",
+      ...g.shots.map((shot, i) => isDramaProfile(proj)
+        ? `- ${starts[i] ?? 0}–${(starts[i] ?? 0) + shot.duration}秒${shot.shotType ? ` [${shot.shotType}镜]` : ""}：${shot.speaker.trim() || "（未填说话人）"}${shot.dialogueChannel ? `（${shot.dialogueChannel}${shot.dialogueChannel === "画内" ? "，露嘴对口型" : "，不露嘴"}）` : ""}「${shot.subtitle || "（无台词）"}」${shot.sound.trim() ? `；环境声/拟音：${shot.sound.trim()}` : ""}${shot.continuityState.trim() ? `；连续性：${shot.continuityState.trim()}` : ""}`
+        : `- ${starts[i] ?? 0}–${(starts[i] ?? 0) + shot.duration}秒：字幕${voice ? "/台词歌词" : ""}「${shot.subtitle || "（无）"}」${shot.sound.trim() ? `；声音：${shot.sound.trim()}` : "；声音：（无）"}`),
+      ...(isDramaProfile(proj) && proj.dialogueLines.length > 0
+        ? [`对白表全文（制片备注，后期配音以此为准，不要粘进提示词）：${proj.dialogueLines.map((d, i) => `${i + 1}.${d.speaker}（${d.channel}，约${d.seconds}秒${d.lipSync ? "，露嘴" : "，不露嘴"}）「${d.line}」${d.reaction ? `→反应：${d.reaction}` : ""}`).join("；")}`]
+        : []),
       "生成后把成片发我，我上传回工作台归档。",
       "",
       "【视频生成提示词】（整段复制给 Muse Video 2，附件按上面顺序）",
-      `格式：9:16竖屏视频，约${g.seconds}秒，整组一条视频${g.shots.length === 1 ? "，one continuous shot, no cuts（一镜到底，不切镜）" : `，共${g.shots.length}个镜头按下面时间段顺序切镜`}。只描述画面里看得见的；成片无声、无字幕。`,
-      `场景光线风格：${REAL_PHONE_VIDEO_STYLE}`,
+      isDramaProfile(proj)
+        ? `格式：${proj.aspectRatio}${proj.aspectRatio === "16:9" ? "横屏" : "竖屏"}视频，约${g.seconds}秒，整组一条视频，共${g.shots.length}个镜头按下面时间段顺序切镜（切点落在动作与表情反应上，短镜也要切干净）。只描述画面里看得见的；成片无声、无字幕。`
+        : `格式：9:16竖屏视频，约${g.seconds}秒，整组一条视频${g.shots.length === 1 ? "，one continuous shot, no cuts（一镜到底，不切镜）" : `，共${g.shots.length}个镜头按下面时间段顺序切镜`}。只描述画面里看得见的；成片无声、无字幕。`,
+      `场景光线风格：${isDramaProfile(proj) ? REAL_LOCATION_VIDEO_STYLE : REAL_PHONE_VIDEO_STYLE}`,
       ...(sceneAtts.length === 1
         ? [`场景绑定：「${sceneAtts[0]!.name}」from ${sceneAtts[0]!.label}，the whole scene takes place in ${sceneAtts[0]!.label}（真实空间本身，不是海报、屏幕或背景板）。`]
         : sceneAtts.length > 1
           ? [`场景绑定：${sceneAtts.map((a) => `「${a.name}」from ${a.label}`).join("；")}——每一镜整镜发生在它下面标明的那个场景图里（真实空间本身，不是海报、屏幕或背景板）。`]
           : []),
       ...(roleAtts.length > 0
-        ? roleAtts.map((a) => `主体：「${a.name}」from ${a.label}——同一只真实萌宠，毛色花纹、眼色、配饰和体型比例严格照三视图（正/侧/背查花纹与标志性解剖特征），像人一样生活行动，表情和动作按每镜神态演，该夸张就夸张、该平静就平静。`)
+        ? roleAtts.map((a) => isDramaProfile(proj)
+            ? `主体：「${a.name}」from ${a.label}——同一只真实萌宠，毛色花纹、眼色、体型和穿戴装束（职业装/帽子/背带/随身箱包及Logo文字）严格照穿戴版三视图，正/侧/背一致、文字不可镜像乱码；像人一样工作生活，表情和动作按每镜神态演。`
+            : `主体：「${a.name}」from ${a.label}——同一只真实萌宠，毛色花纹、眼色、配饰和体型比例严格照三视图（正/侧/背查花纹与标志性解剖特征），像人一样生活行动，表情和动作按每镜神态演，该夸张就夸张、该平静就平静。`)
         : ["主体：同一只真实萌宠，像人一样生活行动，表情和动作按每镜神态演。"]),
-      NO_TEXT_LINE,
+      isDramaProfile(proj) ? DRAMA_NO_TEXT_LINE : NO_TEXT_LINE,
       "",
     ];
     g.shots.forEach((shot, i) => {
@@ -3161,7 +3473,9 @@ export function App() {
       lines.push("");
     });
     lines.push(SILENT_AUDIO_LINE);
-    lines.push("Avoid: subtitles, captions, on-screen text, watermark, logo, speech, singing, dialogue, voiceover, narration, animal sounds, meowing, barking, music, changed identity, abrupt morphing, shabby, worn, dirty, cluttered, dim.");
+    lines.push(isDramaProfile(proj)
+      ? "Avoid: subtitles, captions, watermark, unrelated text, mirrored text, garbled lettering, speech, singing, dialogue, voiceover, narration, animal sounds, meowing, barking, music, changed identity, changed outfit, abrupt morphing, extra unrelated people."
+      : "Avoid: subtitles, captions, on-screen text, watermark, logo, speech, singing, dialogue, voiceover, narration, animal sounds, meowing, barking, music, changed identity, abrupt morphing, shabby, worn, dirty, cluttered, dim.");
     return lines.join("\n");
   };
 
@@ -3285,19 +3599,27 @@ export function App() {
     textItem("素材清单.txt", "素材清单", manifestText);
     if (proj.script.trim()) {
       textItem("剧本.txt", "剧本（一段故事）",
-        `《${projectTitle}》\n选题：${proj.topic}\n钩子：${proj.hook}\n\n${proj.script}\n`);
+        `《${projectTitle}》${isDramaProfile(proj) ? `（职业对白短剧 · ${proj.aspectRatio} · 约${proj.targetDuration}秒）` : ""}\n选题：${proj.topic}\n钩子：${proj.hook}\n\n${proj.script}\n`);
     } else missing.push("剧本.txt 不在包里：剧本还是空的");
+    if (isDramaProfile(proj)) {
+      textItem("对白表.txt", "对白表（后期配音以此为准）",
+        `《${projectTitle}》对白表\n\n${proj.dialogueLines.map((d, i) => `${i + 1}. ${d.speaker}（${d.channel}，约${d.seconds}秒${d.lipSync ? "，露嘴对口型" : "，不露嘴"}）：「${d.line}」${d.reaction ? ` 对方反应：${d.reaction}` : ""}`).join("\n")}\n`);
+      textItem("伏笔与回收账本.txt", "伏笔与回收/账本",
+        `《${projectTitle}》伏笔与回收/账本\n\n${proj.setupPayoffs.map((x, i) => `${i + 1}. 埋：${x.setup} → 收：${x.payoff}${x.timing ? `（时机：${x.timing}）` : ""}${x.ledger ? ` 账本：${x.ledger}` : ""}`).join("\n")}\n`);
+      textItem("后期清单.txt", "后期清单（配音表/字幕轴/特效/环境声）",
+        `${postProductionText(proj, projectTitle)}\n`);
+    }
     if (proj.vision.trim()) {
       textItem("成片想象稿.txt", "成片想象稿（先想象后制作的依据）",
         `《${projectTitle}》成片想象稿\n\n${proj.vision.trim()}\n`);
     } else missing.push("成片想象稿.txt 不在包里：想象稿还是空的");
     const board = proj.shots.map((sh, i) =>
-      `镜${i + 1} ${sh.duration}秒 ${sh.shotSize}｜运镜：${sh.camera}｜动作：${sh.action}｜定格瞬间：${sh.freezeMoment || "（未填写）"}｜神态：${sh.expression || "（未填写）"}｜场景：${sh.scene}｜字幕「${sh.subtitle}」${sh.sound ? `｜声音：${sh.sound}` : ""}${sh.continuity ? `｜衔接：${sh.continuity}` : ""}`).join("\n");
+      `镜${i + 1} ${sh.duration}秒${sh.shotType ? ` [${sh.shotType}镜]` : ""}${sh.speaker ? ` 说话人：${sh.speaker}（${sh.dialogueChannel || "画内"}）` : ""} ${sh.shotSize}｜运镜：${sh.camera}｜动作：${sh.action}｜定格瞬间：${sh.freezeMoment || "（未填写）"}｜神态：${sh.expression || "（未填写）"}｜场景：${sh.scene}${sh.continuityState ? `｜连续性：${sh.continuityState}` : ""}｜字幕「${sh.subtitle}」${sh.sound ? `｜声音：${sh.sound}` : ""}${sh.continuity ? `｜衔接：${sh.continuity}` : ""}`).join("\n");
     textItem("分镜表.txt", "分镜表", `《${projectTitle}》分镜表\n\n${board}\n`);
     const subs = groups.map((g) => {
       let acc = 0;
       const rows = g.shots.map((sh) => {
-        const row = `- ${acc}–${acc + sh.duration}秒：「${sh.subtitle}」${sh.sound ? ` 声音：${sh.sound}` : ""}`;
+        const row = `- ${acc}–${acc + sh.duration}秒${sh.speaker ? ` ${sh.speaker}（${sh.dialogueChannel || "画内"}）` : ""}：「${sh.subtitle}」${sh.sound ? ` 声音：${sh.sound}` : ""}`;
         acc += sh.duration;
         return row;
       });
@@ -3549,8 +3871,53 @@ export function App() {
       const hasTheme = Boolean(proj.idea.trim());
       const route = proj.topicRoute;
       const petNames = [...new Set(proj.assets.filter((a) => a.kind === "角色" && a.name.trim()).map((a) => a.name.trim()))];
+      const drama = isDramaProfile(proj);
       return (
         <div className="space-y-4">
+          <div>
+            <p className={labelCls}>项目档位（切换不会触发生成，已有内容保留）</p>
+            <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="项目档位">
+              <button type="button" aria-label="项目档位：经典萌宠短视频" aria-pressed={!drama}
+                className={`rounded-md border p-3 text-left ${!drama ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                onClick={() => { if (drama) patch({ formatProfile: "classic", aspectRatio: "9:16", targetDuration: 30 }); }}>
+                <span className="serif block text-[15px] font-semibold">经典萌宠短视频{!drama ? " · 当前" : ""}</span>
+                <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">9:16竖屏 · 约30秒 · 明亮整洁 · 长镜 · 无声后期配</span>
+              </button>
+              <button type="button" aria-label="项目档位：职业对白短剧" aria-pressed={drama}
+                className={`rounded-md border p-3 text-left ${drama ? "border-[var(--accent)] bg-[var(--surface)]" : "border-[var(--border)] bg-[var(--paper)]"}`}
+                onClick={() => { if (!drama) patch({ formatProfile: "dialogue-drama", aspectRatio: "16:9", targetDuration: 90 }); }}>
+                <span className="serif block text-[15px] font-semibold">职业对白短剧{drama ? " · 当前" : ""}</span>
+                <span className="mt-0.5 block text-[12px] leading-5 text-[var(--dim)]">默认16:9横屏 · 约60–120秒 · 真实地点 · 对白推进 · 伏笔回收</span>
+              </button>
+            </div>
+            {drama && (
+              <div className="mt-2 space-y-2 rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <div className="flex items-center gap-2">
+                  <span className={`${labelCls} shrink-0`}>画幅</span>
+                  {(["16:9", "9:16"] as AspectRatio[]).map((a) => (
+                    <button key={a} type="button" aria-label={`画幅 ${a}${a === "16:9" ? "横屏" : "竖屏"}`} aria-pressed={proj.aspectRatio === a}
+                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.aspectRatio === a ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                      onClick={() => patch({ aspectRatio: a })}>
+                      {a}{a === "16:9" ? " 横屏" : " 竖屏"}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`${labelCls} shrink-0`}>目标时长</span>
+                  {[60, 90, 120].map((d) => (
+                    <button key={d} type="button" aria-label={`目标时长约${d}秒`} aria-pressed={proj.targetDuration === d}
+                      className={`rounded-md px-3 py-2 text-[13px] font-medium ${proj.targetDuration === d ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}
+                      onClick={() => patch({ targetDuration: d })}>
+                      约{d}秒
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[12px] leading-5 text-[var(--dim)]">
+                  当前格式 {proj.aspectRatio}{proj.aspectRatio === "16:9" ? "横屏" : "竖屏"} · 约{proj.targetDuration}秒，选题、剧本对白表、资产、分镜、任务包和封面都按这个格式走。
+                </p>
+              </div>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] p-1" role="group" aria-label="主题路线">
             <button type="button" aria-label="路线：我自己想主题" aria-pressed={route === "manual"}
               className={`rounded px-2 py-2.5 text-[13px] font-medium ${route === "manual" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
@@ -3710,7 +4077,7 @@ export function App() {
           ) : (
             <button type="button" aria-label="AI生成剧本" className={`${btnAccent} w-full py-3`}
               disabled={aiBusy !== null || !(proj.topic.trim() || proj.idea.trim())}
-              onClick={() => void aiGenerate("script", SCRIPT_BRIEF, { preview: hasScript })}>
+              onClick={() => void aiGenerate("script", scriptBriefFor(proj), { preview: hasScript })}>
               {hasScript ? "重新生成故事（先预览，不覆盖当前）" : "AI 写一段完整故事"}
             </button>
           )}
@@ -3724,9 +4091,14 @@ export function App() {
             <div className="space-y-2 rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3">
               <p className="serif text-[15px] font-semibold">新故事预览（还没应用）</p>
               <pre className="whitespace-pre-wrap text-[13px] leading-relaxed">{scriptPreview.script}</pre>
+              {isDramaProfile(proj) && (
+                <p className="text-[12px] leading-5 text-[var(--dim)]">
+                  附带对白表 {scriptPreview.dialogueLines.length} 句、伏笔与回收 {scriptPreview.setupPayoffs.length} 条，应用后一起换上（当前表格会被替换）。
+                </p>
+              )}
               <div className="flex gap-2">
                 <button type="button" aria-label="应用新剧本" className={`${btnAccent} flex-1 py-2.5`}
-                  onClick={() => { patch({ script: scriptPreview.script, scenes: [] }); setScriptPreview(null); showToast("已换成新故事"); }}>
+                  onClick={() => { patch({ script: scriptPreview.script, scenes: [], ...(isDramaProfile(proj) ? { dialogueLines: scriptPreview.dialogueLines, setupPayoffs: scriptPreview.setupPayoffs } : {}) }); setScriptPreview(null); showToast("已换成新故事"); }}>
                   用这个新故事
                 </button>
                 <button type="button" aria-label="放弃新剧本" className={`${btnCls} flex-1 py-2.5`}
@@ -3739,6 +4111,95 @@ export function App() {
           <AutoGrowTextarea label="剧本（一段完整故事，可编辑）" value={proj.script}
             onChange={(v) => patch({ script: v })}
             placeholder="AI 自动写的一段完整故事会出现在这里，也可以自己写。镜头、字幕这些细节后面分镜步再拆。" />
+          {isDramaProfile(proj) && (
+            <>
+              <details open={proj.dialogueLines.length <= 8} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <summary className="cursor-pointer text-[14px] font-medium">
+                  对白表（{proj.dialogueLines.length}句 · 约{proj.dialogueLines.reduce((sum, d) => sum + (d.seconds || 0), 0)}秒）
+                </summary>
+                <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">对白是剧情发动机：谁说、画内/画外/电话/系统提示、几秒、露不露嘴、对方反应。分镜和后期配音都以这张表为准，改了下游标过期。</p>
+                <div className="mt-2 space-y-2">
+                  {proj.dialogueLines.map((d, i) => (
+                    <div key={d.id} className="rounded-md border border-[var(--border)] p-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[12px] text-[var(--dim)]">{i + 1}.</span>
+                        <input aria-label={`台词${i + 1}说话人`} className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                          value={d.speaker} placeholder="说话人"
+                          onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, speaker: e.target.value } : x) })} />
+                        <select aria-label={`台词${i + 1}声音位置`} className="rounded-md border border-[var(--border)] bg-[var(--paper)] px-2 py-2 text-[13px]"
+                          value={d.channel}
+                          onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, channel: e.target.value as DialogueLine["channel"] } : x) })}>
+                          <option value="画内">画内</option>
+                          <option value="画外">画外</option>
+                          <option value="电话">电话</option>
+                          <option value="系统提示">系统提示</option>
+                        </select>
+                        <label className="flex items-center gap-1 text-[12px] text-[var(--dim)]">
+                          <input aria-label={`台词${i + 1}预估秒数`} type="number" min={1} max={15}
+                            className="w-14 rounded-md border border-[var(--border)] bg-[var(--paper)] px-2 py-2 text-[13px]"
+                            value={d.seconds}
+                            onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, seconds: Math.max(1, Number(e.target.value) || 1) } : x) })} />
+                          秒
+                        </label>
+                        <label className="flex items-center gap-1 text-[12px] text-[var(--dim)]">
+                          <input type="checkbox" aria-label={`台词${i + 1}露嘴对口型`} className="h-4 w-4" checked={d.lipSync}
+                            onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, lipSync: e.target.checked } : x) })} />
+                          露嘴
+                        </label>
+                        <button type="button" aria-label={`删除台词${i + 1}`} className="px-1 text-[13px] text-[var(--bad)]"
+                          onClick={() => patch({ dialogueLines: proj.dialogueLines.filter((x) => x.id !== d.id) })}>删</button>
+                      </div>
+                      <input aria-label={`台词${i + 1}内容`} className="mt-2 w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                        value={d.line} placeholder="台词原文"
+                        onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, line: e.target.value } : x) })} />
+                      <input aria-label={`台词${i + 1}对方反应`} className="mt-2 w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                        value={d.reaction} placeholder="对方反应（切反应镜的依据）"
+                        onChange={(e) => patch({ dialogueLines: proj.dialogueLines.map((x) => x.id === d.id ? { ...x, reaction: e.target.value } : x) })} />
+                    </div>
+                  ))}
+                  {proj.dialogueLines.length === 0 && (
+                    <p className="text-[12px] text-[var(--dim)]">还没有对白表：生成剧本时 AI 会一起给出，也可以点下面手加。</p>
+                  )}
+                  <button type="button" aria-label="添加一句台词" className={`${btnCls} w-full py-2.5`}
+                    onClick={() => patch({ dialogueLines: [...proj.dialogueLines, mkDialogueLine({})] })}>＋ 添加一句台词</button>
+                </div>
+              </details>
+              <details open={proj.setupPayoffs.length <= 6} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+                <summary className="cursor-pointer text-[14px] font-medium">伏笔与回收/账本（{proj.setupPayoffs.length}条）</summary>
+                <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">埋点、回收时机、数字或道具状态。结尾回收主要伏笔、算账闭环；没写回收的自检会拦。</p>
+                <div className="mt-2 space-y-2">
+                  {proj.setupPayoffs.map((x, i) => (
+                    <div key={x.id} className="rounded-md border border-[var(--border)] p-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[12px] text-[var(--dim)]">{i + 1}.</span>
+                        <input aria-label={`伏笔${i + 1}埋点`} className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                          value={x.setup} placeholder="埋点（前面埋了什么）"
+                          onChange={(e) => patch({ setupPayoffs: proj.setupPayoffs.map((y) => y.id === x.id ? { ...y, setup: e.target.value } : y) })} />
+                        <button type="button" aria-label={`删除伏笔${i + 1}`} className="px-1 text-[13px] text-[var(--bad)]"
+                          onClick={() => patch({ setupPayoffs: proj.setupPayoffs.filter((y) => y.id !== x.id) })}>删</button>
+                      </div>
+                      <input aria-label={`伏笔${i + 1}回收`} className="mt-2 w-full rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                        value={x.payoff} placeholder="回收（结尾怎么兑现）"
+                        onChange={(e) => patch({ setupPayoffs: proj.setupPayoffs.map((y) => y.id === x.id ? { ...y, payoff: e.target.value } : y) })} />
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        <input aria-label={`伏笔${i + 1}回收时机`} className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                          value={x.timing} placeholder="回收时机（如结尾算账时）"
+                          onChange={(e) => patch({ setupPayoffs: proj.setupPayoffs.map((y) => y.id === x.id ? { ...y, timing: e.target.value } : y) })} />
+                        <input aria-label={`伏笔${i + 1}账本`} className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--paper)] px-2.5 py-2 text-[13px]"
+                          value={x.ledger} placeholder="账本（金额/道具状态）"
+                          onChange={(e) => patch({ setupPayoffs: proj.setupPayoffs.map((y) => y.id === x.id ? { ...y, ledger: e.target.value } : y) })} />
+                      </div>
+                    </div>
+                  ))}
+                  {proj.setupPayoffs.length === 0 && (
+                    <p className="text-[12px] text-[var(--dim)]">还没有伏笔账本：生成剧本时 AI 会一起给出，也可以点下面手加。</p>
+                  )}
+                  <button type="button" aria-label="添加一条伏笔" className={`${btnCls} w-full py-2.5`}
+                    onClick={() => patch({ setupPayoffs: [...proj.setupPayoffs, mkSetupPayoff({})] })}>＋ 添加一条伏笔</button>
+                </div>
+              </details>
+            </>
+          )}
         </div>
       );
     }
@@ -3761,7 +4222,7 @@ export function App() {
           ) : (
             <button type="button" aria-label="AI想象成片" className={`${btnAccent} w-full py-3`}
               disabled={aiBusy !== null || !proj.script.trim()}
-              onClick={() => void aiGenerate("vision", VISION_BRIEF, { preview: hasVision })}>
+              onClick={() => void aiGenerate("vision", visionBriefFor(proj), { preview: hasVision })}>
               {hasVision ? "重新想象成片（先预览，不覆盖当前）" : "AI 先想象成片"}
             </button>
           )}
@@ -3817,16 +4278,13 @@ export function App() {
           )}
           <button type="button" aria-label="AI按剧本拆分镜" className={`${btnAccent} w-full py-3`}
             disabled={aiBusy !== null || !proj.script.trim()}
-            onClick={() => void aiGenerate("storyboard",
-              proj.vision.trim()
-                ? "按上下文已有的成片想象稿拆分镜：想象稿原样抄回不要改，分镜严格照想象稿的时间段、画面流、切镜点和表演拆。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写"
-                : "先想象后制作：先想象做好后的成片从头到尾的样子写成成片想象稿，再按想象稿拆分镜。长镜为主（5秒、10秒左右起，可更长甚至一镜到底，单镜最长30秒），不拆碎镜；萌宠就是一个小小的人，神态和动作按剧情正常写，该夸张就夸张、该平静就平静",
+            onClick={() => void aiGenerate("storyboard", storyboardBriefFor(proj),
               { keepVision: Boolean(proj.vision.trim()) })}>
             {aiBusy === "storyboard" ? "AI 正在想象成片并拆分镜…" : proj.shots.length > 0 ? "按想象稿重新拆分镜" : proj.vision.trim() ? "按想象稿拆分镜" : "先想象成片，再拆分镜"}
           </button>
           {proj.shots.length > 0 && (
             <>
-              <p className="text-[12px] text-[var(--dim)]">共 {proj.shots.length} 镜 · 约 {total} 秒 · 分 {groupShots(proj.shots).length} 组生成视频（单组最长30秒）</p>
+              <p className="text-[12px] text-[var(--dim)]">共 {proj.shots.length} 镜 · 约 {total} 秒{isDramaProfile(proj) ? `（目标约${proj.targetDuration}秒 · ${proj.aspectRatio}）` : ""} · 分 {groupShots(proj.shots).length} 组生成视频（单组最长30秒）</p>
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" aria-label="AI一键补神态和定格瞬间" className={`${btnCls} py-2.5`}
                   disabled={aiBusy !== null}
@@ -3855,7 +4313,7 @@ export function App() {
             <div key={shot.id} className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
               <div className="flex items-baseline gap-2">
                 <p className="serif shrink-0 text-[15px] font-semibold">镜{i + 1}</p>
-                <span className="shrink-0 text-[12px] text-[var(--dim)]">{shot.duration}秒</span>
+                <span className="shrink-0 text-[12px] text-[var(--dim)]">{shot.duration}秒{shot.shotType ? ` · ${shot.shotType}镜` : ""}{shot.speaker ? ` · ${shot.speaker}${shot.dialogueChannel ? `（${shot.dialogueChannel}）` : ""}` : ""}</span>
                 {!shot.expression.trim() && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">神态待补</span>}
                 {!shot.freezeMoment.trim() && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">定格待补</span>}
                 {expressionConflict(shot) && <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--bad)]">神态矛盾待修正</span>}
@@ -3877,7 +4335,7 @@ export function App() {
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className={labelCls}>时长(秒)</label>
-                    <input aria-label="时长秒" type="number" min={5} max={30} className={`${inputCls} mt-1`} value={shot.duration}
+                    <input aria-label="时长秒" type="number" min={isDramaProfile(proj) ? 2 : 5} max={30} className={`${inputCls} mt-1`} value={shot.duration}
                       onChange={(e) => updateShot(shot.id, { duration: Math.max(1, Number(e.target.value) || 1) })} />
                   </div>
                   <div className="col-span-2">{textField("景别/机位", shot.shotSize, (v) => updateShot(shot.id, { shotSize: v }))}</div>
@@ -3885,6 +4343,43 @@ export function App() {
                 {textField("运镜（方向速度 · 焦点 · 停在哪）", shot.camera, (v) => updateShot(shot.id, { camera: v }), 2, "如：低机位贴地缓推、缓停收尾，从中景推到近景，焦点锁在鼻尖，最后停在脸部占画面大半")}
                 {textField("所用场景", shot.scene, (v) => updateShot(shot.id, { scene: v }))}
                 {textField("后期字幕/台词稿（后期手动加，不进生成提示词）", shot.subtitle, (v) => updateShot(shot.id, { subtitle: v }))}
+                {isDramaProfile(proj) && (
+                  <>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className={labelCls}>镜头类型</label>
+                        <select aria-label={`镜${i + 1}镜头类型`} className={`${inputCls} mt-1`} value={shot.shotType}
+                          onChange={(e) => updateShot(shot.id, { shotType: e.target.value })}>
+                          <option value="">未标</option>
+                          <option value="对白">对白</option>
+                          <option value="反应">反应</option>
+                          <option value="插入">插入</option>
+                          <option value="动作">动作</option>
+                          <option value="交代">交代</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>说话人</label>
+                        <input aria-label={`镜${i + 1}说话人`} className={`${inputCls} mt-1`} value={shot.speaker}
+                          placeholder="谁说"
+                          onChange={(e) => updateShot(shot.id, { speaker: e.target.value })} />
+                      </div>
+                      <div>
+                        <label className={labelCls}>声音位置</label>
+                        <select aria-label={`镜${i + 1}声音位置`} className={`${inputCls} mt-1`} value={shot.dialogueChannel}
+                          onChange={(e) => updateShot(shot.id, { dialogueChannel: e.target.value })}>
+                          <option value="">未标</option>
+                          <option value="画内">画内</option>
+                          <option value="画外">画外</option>
+                          <option value="电话">电话</option>
+                          <option value="系统提示">系统提示</option>
+                          <option value="无">无</option>
+                        </select>
+                      </div>
+                    </div>
+                    {textField("连续性账本（本镜）", shot.continuityState, (v) => updateShot(shot.id, { continuityState: v }), 2, "道具=持有者/位置/状态；污渍破损是否保留；手机餐盒颜色款式；金额=数字。如：餐盒=主角手里完好；手机=黑色；余额=140元")}
+                  </>
+                )}
                 <details>
                   <summary className="cursor-pointer text-[12px] text-[var(--dim)]">声音与衔接</summary>
                   <div className="mt-2 space-y-2">
@@ -3909,6 +4404,13 @@ export function App() {
         .filter((x) => x.matches.length > 0);
       return (
         <div className="space-y-3">
+          {isDramaProfile(proj) && (
+            <p className="rounded-md border border-[var(--accent)] bg-[var(--paper)] p-3 text-[13px] leading-5">
+              职业对白短剧档资产：场景按真实地点生成（生活痕迹与适度磨损保留、不洗成样板间），
+              角色做穿戴版三视图（职业装/帽子/背带/随身箱包正侧背一致），招牌/箱体 Logo 等剧情文字
+              写进每张卡的「穿戴/文字锁定说明」、不可镜像乱码。干净分离不变：场景无主角、道具单件、角色单独。
+            </p>
+          )}
           <p className="text-[13px] leading-5 text-[var(--dim)]">
             这一步是定素材（成片想象之后、分镜拆解之前）：AI 依据剧本+上一步的成片想象稿自动分析角色/场景/道具建卡，
             并优先检查之前项目有没有可复用的锁定资产——同一萌宠/场景/道具复用旧图，
@@ -4082,6 +4584,15 @@ export function App() {
                     从宇宙库选（{universeAssets.filter((u) => u.kind === asset.kind).length}）
                   </button>
                 </div>
+                {isDramaProfile(proj) && (
+                  <div className="mt-2">
+                    <label className={labelCls}>穿戴/文字锁定说明</label>
+                    <input aria-label={`穿戴文字锁定说明 ${asset.name || code}`} className={`${inputCls} mt-1`}
+                      value={asset.lockNote}
+                      placeholder={asset.kind === "角色" ? "职业装/帽子/背带/箱包的样子与 Logo 字样，正侧背一致" : asset.kind === "场景" ? "招牌/菜单墙等剧情文字的准确字样与位置" : "Logo/招牌准确字样、颜色款式、磨损状态"}
+                      onChange={(e) => updateAsset(asset.id, { lockNote: e.target.value })} />
+                  </div>
+                )}
                 <div className="mt-2 flex gap-2">
                   <input {...FIELDS.aiStage.brief} aria-label={`增强提示词 ${asset.name || code}`}
                     className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[13px]"
@@ -4207,6 +4718,7 @@ export function App() {
       return (
         <div className="space-y-3">
           <p className="text-[13px] leading-5 text-[var(--dim)]">
+            {isDramaProfile(proj) ? `职业对白短剧档：分镜图按 ${proj.aspectRatio} 构图、真实地点风格，只带本镜连续性与入画范围。` : ""}
             每镜复制精简提示词到旁聊图生图（两段：给助手的操作说明 + 干净的生图提示词，
             只画定格瞬间、只列本镜实际用到的资产，不带想象稿全文和字幕声音），
             选定后助手直接把分镜图存到助手电脑目录的 keyframes/ 下面，不用再上传回这里，也不用手动标记：
@@ -4335,6 +4847,7 @@ export function App() {
       return (
         <div className="space-y-3">
           <p className="text-[13px] leading-5 text-[var(--dim)]">
+            {isDramaProfile(proj) ? `职业对白短剧档（${proj.aspectRatio} · 约${proj.targetDuration}秒）：任务包操作说明带逐句对白与口型时序、画外/电话/系统声标记、环境声拟音清单，组内可含多个2–4秒短镜。` : ""}
             空间里不能直接生成视频。每组一键复制任务包到旁聊：操作说明带成片想象稿与附件顺序、生成提示词按几秒到几秒写每一镜，
             整组一次生成一条视频（单组最长30秒，约10秒遵循最佳、动作多拆约10秒一组），任务包分操作说明（附件顺序与 @ImageN 标签对应，后期配音与字幕稿只放这里）+干净视频生成提示词（真实手机拍摄、参考图命名绑定、每镜分镜图作开场帧；成片无声无字幕，声音和字幕后期手动配）。
             分镜图是否齐全按进这步时自动检测 keyframes/ 目录的结果算（缺哪镜组卡上会标）。成片传回来归档。
@@ -4460,7 +4973,11 @@ export function App() {
     const checks = [
       { label: "每镜分镜图已保存", ok: proj.shots.length > 0 && proj.shots.every((s, i) => shotDoneAt(s, i)), step: 7 },
       { label: "资产图全部锁定", ok: proj.assets.length > 0 && proj.assets.every((a) => a.imageId), step: 5 },
-      { label: "字幕每句简短", ok: proj.shots.every((s) => s.subtitle.length <= 14), step: 6 },
+      { label: "字幕每句简短", ok: proj.shots.every((s) => s.subtitle.length <= (isDramaProfile(proj) ? 22 : 14)), step: 6 },
+      ...(isDramaProfile(proj) ? [
+        { label: "对白表说话人齐全", ok: proj.dialogueLines.length > 0 && proj.dialogueLines.every((d) => d.speaker.trim() && d.line.trim()), step: 3 },
+        { label: "伏笔全部回收", ok: proj.setupPayoffs.length > 0 && proj.setupPayoffs.every((x) => !x.setup.trim() || x.payoff.trim()), step: 3 },
+      ] : []),
       { label: "分镜神态齐全且一致性自检通过", ok: proj.shots.length > 0 && consistencyIssues().every((x) => x.level !== "error"), step: 8 },
       { label: "封面已选定", ok: Boolean(proj.coverImageId), step: 9 },
       { label: "每组视频已回传", ok: groupShots(proj.shots).length > 0 && groupShots(proj.shots).every((g) => proj.groupVideos[String(g.group)]), step: 8 },
@@ -4594,6 +5111,20 @@ export function App() {
             ))}
           </div>
         </div>
+        {isDramaProfile(proj) && (
+          <div className="rounded-md border border-[var(--border)] bg-[var(--paper)] p-3">
+            <p className="text-[14px] font-medium">后期清单（配音/字幕/特效/环境声）</p>
+            <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">由对白表+分镜派生：多角色配音表、字幕时间轴、金额/招牌图形特效、环境声拟音。导出整包也会带「后期清单.txt」。</p>
+            <details className="mt-2">
+              <summary className="cursor-pointer text-[12px] text-[var(--dim)]">查看后期清单</summary>
+              <pre className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--dim)]">{postProductionText(proj, projectTitle)}</pre>
+            </details>
+            <button type="button" aria-label="复制后期清单" className={`${btnCls} mt-2 w-full py-2.5`}
+              onClick={() => void copyText(postProductionText(proj, projectTitle), "后期清单已复制")}>
+              复制后期清单
+            </button>
+          </div>
+        )}
         <button type="button" aria-label="复制发布文案" className={`${btnDark} w-full py-3`}
           onClick={() => void copyText(
             `${proj.publish.title}\n${proj.publish.body}\n${proj.publish.tags}`,
@@ -4669,7 +5200,7 @@ export function App() {
       <div>
         <h1 className="serif text-[22px] font-semibold leading-8">抖音萌宠视频流水线</h1>
         <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-          选萌宠三视图，说一句主题，一步一步带你做完一条。什么都不用填参数。
+          选萌宠三视图，说一句主题，一步一步带你做完一条。第2步可选经典萌宠短视频，或职业对白短剧（横屏、对白推进、伏笔回收）。
         </p>
       </div>
       <div>
@@ -4689,7 +5220,7 @@ export function App() {
             let stepLabel = "";
             try {
               const p = normalizeProject(JSON.parse(row.dataJson));
-              stepLabel = `第${p.step}步 · ${STEPS[p.step - 1]}`;
+              stepLabel = `${isDramaProfile(p) ? `职业对白短剧 ${p.aspectRatio}·约${p.targetDuration}秒` : "经典档"} · 第${p.step}步 · ${STEPS[p.step - 1]}`;
             } catch { stepLabel = row.status; }
             return (
               <div key={row.id} className="flex items-center gap-2 py-2.5">
@@ -4857,9 +5388,11 @@ export function App() {
               );
             })}
           </div>
-          <p className="mt-3 text-[12px] text-[var(--dim)]">第 {proj.step} 步 / 共 9 步</p>
+          <p className="mt-3 text-[12px] text-[var(--dim)]">
+            第 {proj.step} 步 / 共 9 步 · {isDramaProfile(proj) ? `职业对白短剧 · ${proj.aspectRatio} · 约${proj.targetDuration}秒` : "经典萌宠短视频 · 9:16"}
+          </p>
           <h2 className="serif mt-0.5 text-[20px] font-semibold">{STEPS[proj.step - 1]}</h2>
-          <p className="mt-1 text-[13px] text-[var(--dim)]">{STEP_GUIDE[proj.step - 1]}</p>
+          <p className="mt-1 text-[13px] text-[var(--dim)]">{stepGuideFor(proj)}</p>
 
           <div className="mt-4">{renderStep()}</div>
 
