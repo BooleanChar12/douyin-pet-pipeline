@@ -121,7 +121,7 @@ function denoiseInstruction(denoise: number): string {
    背景、明亮柔和光）。不加环境杂物/生活痕迹/磨损破旧感，不追求
    手机随手拍的真实杂乱（太真实会让素材显得破旧）。服务端在每次资产生图时无条件拼入，不依赖客户端 style。
    真实手机拍摄基线只保留在成片画面：分镜图/封面/视频任务包（客户端
-   模板）与成片想象/分镜文本（REAL_PHONE_GUIDE）。负向词保留动画/CGI/
+   模板）与分镜文本（REAL_PHONE_GUIDE）。负向词保留动画/CGI/
    塑料感等身份类，另加杂物/磨损/破旧类防素材显旧；干净整洁、柔和
    均匀光不拦截。 */
 const ASSET_CLEAN_BASELINE =
@@ -135,7 +135,7 @@ const ISOLATION: Record<string, { rule: string; negative: string }> = {
     negative: "other animals, people, scene background, furniture, landscape, extra characters",
   },
   "asset-scene": {
-    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a clean, bright, tidy photorealistic image showing ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script and the finished-film vision use it with), nobody in it. It is a real human-life place at real scale, never a pet corner or miniature set, presented in bright cream home-magazine / showroom style: cream and off-white walls, light wood floor and furniture, cream fabric with one soft mustard-yellow accent, jute or natural-fiber textures, sheer white curtains where there are windows, bright soft daylight slanting in, a thin wood-framed abstract picture and a green plant in the corner where they fit the place, fresh low-saturation colors, brand-new furniture with clean surfaces and everything neatly in place — photorealistic, never a CGI or interior-design render, and with NO clutter, scuffs, stains, wear or traces of use making it look shabby. Adapt the cream bright tone to the place type; do not force living-room furniture into a place that is not a living room. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the real empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
+    rule: "ASSET IMAGE — EMPTY SCENE ONLY: a clean, bright, tidy photorealistic image showing ONLY the empty location itself, exactly the place the story context describes (same layout, furniture, light and time of day the script uses it with), nobody in it. It is a real human-life place at real scale, never a pet corner or miniature set, presented in bright cream home-magazine / showroom style: cream and off-white walls, light wood floor and furniture, cream fabric with one soft mustard-yellow accent, jute or natural-fiber textures, sheer white curtains where there are windows, bright soft daylight slanting in, a thin wood-framed abstract picture and a green plant in the corner where they fit the place, fresh low-saturation colors, brand-new furniture with clean surfaces and everything neatly in place — photorealistic, never a CGI or interior-design render, and with NO clutter, scuffs, stains, wear or traces of use making it look shabby. Adapt the cream bright tone to the place type; do not force living-room furniture into a place that is not a living room. ABSOLUTELY NO cat, NO dog, NO pet, NO animal of any kind, NO people, NO character, no mascot, no silhouette of a creature. Just the real empty setting with its furniture and light, ready to place a character into later. This image defines the scene material; it is NOT a story moment.",
     negative: "cat, dog, pet, animal, kitten, puppy, people, person, character, mascot, creature, silhouette, face, eyes, paws, fur",
   },
   "asset-prop": {
@@ -193,7 +193,7 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
   const drama = input.formatProfile === "dialogue-drama";
   const solo = input.formatProfile === "solo-life";
   const iso = (drama ? DRAMA_ISOLATION : solo ? SOLO_ISOLATION : ISOLATION)[purpose]!;
-  // 资产卡没有锁定特征描述：资产生图靠剧本+成片想象稿故事上下文判断这项
+  // 资产卡没有锁定特征描述：资产生图靠剧本故事上下文判断这项
   // 资产在剧情里是什么。参考图识图描述（空间内带不了像素时的通道）
   // 只保留一份，不再叠加任何文字复述。
   const parts: string[] = [iso.rule, drama ? DRAMA_ASSET_BASELINE : solo ? SOLO_ASSET_BASELINE : ASSET_CLEAN_BASELINE, "CREATIVE PREMISE: the pet character is a little person living a complete human life — human work, social life, emotions, expressions and actions. Scenes and props are the real human-life places and objects the story requires, at real scale; never shrink the world into pet supplies, toys or miniatures unless the story explicitly says toy/model/miniature."];
@@ -201,7 +201,7 @@ function assemblePrompt(input: GenerateInput, variation: number): string {
   if (input.prompt.trim()) parts.push(`Subject: ${input.prompt.trim()}`);
   if (input.storyContext?.trim()) {
     parts.push(
-      "STORY CONTEXT (script + finished-film vision, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the asset style for this profile (classic: bright cream home-magazine; dialogue-drama: lived-in real location with moderate wear and story lettering kept exact; solo-life: neutral clean bright, cream only at home, public places keep their own character, story lettering kept exact). If it asks for cartoon/CGI/plastic looks, render the closest photorealistic version instead.",
+      "STORY CONTEXT (script + topic/dialogue/ledger, in Chinese) — read it to decide exactly what this asset IS in this story: its correct identity, form, real-world scale, material, condition, and how it is used; also season, time of day and light where relevant. The context is NOT a scene to depict: do not draw the story events, and the isolation rule above stays absolute (scene stays empty, prop stays alone, character sheet stays a sheet). Any USER ENHANCEMENT in the subject line is the user's explicit correction and takes priority for look/details, but never breaks the isolation rule or the asset style for this profile (classic: bright cream home-magazine; dialogue-drama: lived-in real location with moderate wear and story lettering kept exact; solo-life: neutral clean bright, cream only at home, public places keep their own character, story lettering kept exact). If it asks for cartoon/CGI/plastic looks, render the closest photorealistic version instead.",
       "FORM AND SCALE MUST MATCH THE STORY ROLE: a vehicle the pet rides in, waits for or boards is a REAL full-size vehicle, never a toy, model, miniature or replica — unless the story explicitly says it is a toy/model/miniature, in which case draw exactly that toy/model. Same logic everywhere: food is real food at a real portion (not a plastic replica), buildings/furniture/tools are the real things at real scale, unless the story explicitly says toy/model/miniature. Never shrink a real thing into a cute miniature version.",
       "If a reference-image description below defines this subject's identity, identity follows the reference; the story context then only clarifies role and setting, never overrides the reference.",
       `--- story context ---\n${input.storyContext.trim()}\n--- end of story context ---`,
@@ -295,29 +295,73 @@ const EXPRESSION_GUIDE = `神态设计（重要，像给真人演员写表演）
 景别配合表演：表情重要就近景或面部特写看清脸，动作和空间重要就中景/全景；按内容选，不按强度设门槛。`;
 
 /* 无声无字幕（v1.4.2，用户定）：生成的视频不要任何角色声音、
-   不要字幕/画面文字，声音和字幕用户后期手动配。剧本/想象稿/
-   分镜的台词歌词叫声字幕都是后期稿，只进 subtitle/sound 字段与
+   不要字幕/画面文字，声音和字幕用户后期手动配。剧本/分镜的
+   台词歌词叫声字幕都是后期稿，只进 subtitle/sound 字段与
    任务包操作说明，绝不进干净生成提示词；唱歌/说话方向画面只
    保留张嘴口型表演、不出声。 */
-const SILENT_GUIDE = "无声无字幕（硬规则，所有方向一致）：生成的视频不要任何角色声音——萌宠叫声、说话、唱歌、旁白、音乐全不要，只留静音轨或极轻环境底噪；也不要字幕和任何画面文字。各种角色的声音和字幕由用户后期手动配。所以：台词/歌词/叫声/字幕只写进分镜的后期稿字段（subtitle=后期字幕/台词稿，sound=后期声音稿），action/expression/continuity 只写看得见的动作、张嘴口型表演、表情和姿势，不写叫出声/唱出声/开口说话出声、不写台词引号、不写字幕出现；唱歌/说话方向也一样，嘴巴按节奏开合表演但不出声。想象稿里声音字幕只写后期落点（后期手动配），不要想象成生成时就有声音字幕。";
+const SILENT_GUIDE = "无声无字幕（硬规则，所有方向一致）：生成的视频不要任何角色声音——萌宠叫声、说话、唱歌、旁白、音乐全不要，只留静音轨或极轻环境底噪；也不要字幕和任何画面文字。各种角色的声音和字幕由用户后期手动配。所以：台词/歌词/叫声/字幕只写进分镜的后期稿字段（subtitle=后期字幕/台词稿，sound=后期声音稿），action/expression/continuity 只写看得见的动作、张嘴口型表演、表情和姿势，不写叫出声/唱出声/开口说话出声、不写台词引号、不写字幕出现；唱歌/说话方向也一样，嘴巴按节奏开合表演但不出声。声音字幕只写后期落点（后期手动配），不要写成生成时就有声音字幕。";
 
-/* 先想象后制作（用户定）：拆分镜前先想象做好后的成片从头到尾的样子，
-   写成「成片想象稿」存项目可看可改；分镜从想象稿拆，分镜图/视频
-   提示词都以想象稿+分镜为据，整条流水线统一。 */
-const VISION_GUIDE = `成片想象稿（先想象后制作，重要）：不要一上来就拆镜头。先在脑子里把这条视频做完、从头到尾看一遍——想象它已经是成片了：画面怎么流、节奏哪里呼吸哪里停顿、情绪曲线怎么走、镜头怎么运动、哪里是笑点/爆发点、后期声音和字幕落在哪（生成成片无声无字幕、后期手动配）、结尾停在哪一帧。然后把这个想象写成成片想象稿填进 vision 字段，约300-500字，像看完成片后向别人复述：
-- 开头先一句总观感+总时长（如「一条约25秒的治愈日常，早上赖床闹脾气，出门后越逛越开心，结尾瘫在沙发上收尾」）。总时长由内容定，Muse 一次最多生成30秒视频，30秒内尽量一口气生成完，不要为了凑时长拉长、也不要把内容压碎。
-- 然后按时间段从头到尾写画面流（0-10秒…、10-20秒…这样的大段，不要切成3秒小段）：每段看到什么画面、萌宠在做什么连续动作、镜头怎么走（静止/缓推/跟拍/一镜到底顺过去）、节奏是舒缓还是紧凑、哪里停顿留白、情绪和表情是什么状态、肢体动作怎么演（按真人表演写，该夸张就夸张、该平静就平静；唱歌/说话只写张嘴口型表演、不出声）、后期叫声或台词歌词落点、后期字幕落点。
-- 结尾写清最后停在什么画面、观众看完什么感觉。
-- 全程按真实手机拍摄想象（重要）：画面是真人拿手机在真实生活里跟拍到的——场景现有光源（窗边自然光/室内真实灯光，有明暗衰减，但光线充足清爽不昏暗）、真实毛发与材质、环境干净明亮整洁、家具崭新整洁（clean bright tidy home, fresh and well-kept；真实但整洁，真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗）、手机主摄透视与深景深、手持微晃与构图修正、快速动作的真实运动模糊。不要想象成动画、CG 渲染、影棚棚拍或电影调色大片；想象稿里不要出现动画风/卡通风格/3D渲染/影棚布光/电影调色这类说法。
-想象稿是后面一切的依据：分镜时长、切镜点、表演、运镜都从它来，不许分镜和想象稿各说一套。\n${SILENT_GUIDE}`;
+/* 资产只分析名词实体（v1.8.0，用户定）：资产提取只产出能画成一张
+   资产图的具体名词实体——角色/场景地点/道具物件。方位词组与非名词
+   一律不建卡。提取提示词写死规则（ASSET_NOUN_GUIDE），服务端返回前
+   再用同一份确定性过滤兜底（与客户端 App.tsx 同一份，改这里同步改
+   客户端）；只过滤 AI 分析结果，手动卡与已有卡不受影响。 */
+const ASSET_NOUN_GUIDE = `资产只分析名词实体（硬规则）：entities 只填能画成一张资产图的具体名词实体三类——角色（具体萌宠/人物）、场景（具体地点名词，如客厅、超市、街道、火锅店、教室、海滩）、道具（具体物件名词，如雨伞、购物袋、火锅、桌子、手机、帽子、黄色校车）。明确禁止产出：方位/位置词组（窗边、桌边、路边、门口边、沙发旁、桌子上、屋里、门外、身后、中间等一切「X边/X旁/X上/X下/X里/X外/X前/X后」）、动作、状态、情绪、时间、天气、光线、氛围、声音、关系、抽象概念、身体部位、镜头说法。正例：剧本「坐在窗边」只提取场景名词（如客厅），或道具窗户（仅当窗户本身是剧情物件时），绝不建「窗边」卡；「桌边放着火锅」只建桌子/火锅，不建桌边；「海边看日出」场景写海滩，不写海边；「桌子上的手机」只建手机（桌子是剧情物件时才另建桌子）。反例（出现即错）：窗边、桌边、沙发旁、桌子上、屋里、开心、委屈、下雨、阳光、氛围、爪子、特写。资产名用规范名词：可带必要的身份限定（黄色校车、红色雨伞、职业装），但不带方位、动作、状态修饰；同物异名保守合并去重（如沙发/沙发椅拿不准可保留其一，但绝不重复建同名）。输出前逐项自检：这一项能不能单独画成一张资产图？名字是不是一个具体名词？带边/旁/上/下/里/外/前/后等方位后缀的，改成它依附的地点/物件名词或直接删掉。`;
+/* asset-noun-filter:start */
+const ASSET_NOUN_NORMALIZE: Record<string, string> = {
+  "海边": "海滩", "湖边": "湖畔", "河边": "河畔", "江边": "江畔", "溪边": "溪畔",
+  "海边场景": "海滩", "湖边场景": "湖畔", "河边场景": "河畔",
+};
+const ASSET_NON_NOUN_EXACT = new Set([
+  "开心", "难过", "生气", "害怕", "委屈", "得意", "害羞", "崩溃", "惊讶", "好奇",
+  "撒娇", "抗拒", "警惕", "沉思", "氛围", "气氛", "氛围感", "阳光", "月光", "灯光",
+  "光线", "阴影", "天气", "下雨", "下雪", "晴天", "雨天", "雪天", "阴天", "清晨",
+  "傍晚", "夜晚", "中午", "早上", "晚上", "上午", "下午", "时间", "声音", "音乐",
+  "关系", "友情", "爱情", "梦想", "回忆", "心情", "情绪", "状态", "动作", "镜头",
+  "特写", "近景", "远景", "全景", "中景", "画面", "背景", "前景", "爪子", "尾巴",
+  "胡须", "眼睛", "耳朵", "鼻子", "嘴巴", "脸颊", "身体", "头发", "手指", "脚趾",
+  "中间", "附近", "周围", "旁边", "上面", "下面", "里面", "外面", "前面", "后面",
+  "角落", "屋里", "门外", "身后", "雨", "雪", "风", "云", "头", "手", "脚", "日出", "日落",
+]);
+const normalizeAssetNounName = (raw: string): string | null => {
+  const name = raw.trim().replace(/\s+/g, "");
+  if (!name) return null;
+  const core = name.replace(/[（(][^）)]*[）)]$/, "").trim();
+  if (!core) return null;
+  const normalized = ASSET_NOUN_NORMALIZE[core];
+  if (normalized) return normalized;
+  // 「桌子上的火锅/窗边的沙发/屋里的桌子」：方位修饰丢掉，取后面的名词。
+  const ofMatch = core.match(/^.+?(?:旁边|上面|下面|里面|外面|前面|后面|中间|附近|周围|边|旁|上|下|里|外|前|后|中|处)的(.{2,})$/);
+  if (ofMatch?.[1]) return normalizeAssetNounName(ofMatch[1]);
+  if (ASSET_NON_NOUN_EXACT.has(core)) return null;
+  if (/^(坐在|站在|躺在|放在|拿着|看着|走向|跑向|来到|进入|离开|望着|盯着)/.test(core)) return null;
+  // 方位后缀结尾的依附词组丢弃；花边/裙边/毛边/高中/初中是真名词，保留。
+  if (/(?:旁边|附近|周围|上面|下面|里面|外面|前面|后面|中间|上方|下方|前方|后方|内侧|外侧|一侧|两侧|角落|边|旁|上|下|里|外|前|后|中|处)$/.test(core)
+    && !["花边", "裙边", "毛边", "高中", "初中", "中专"].includes(core)) return null;
+  return name;
+};
+const filterAssetNounEntities = <T extends { name: string; category?: string }>(entities: T[]): T[] => {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const e of entities) {
+    const name = normalizeAssetNounName(e.name);
+    if (!name) continue;
+    const key = `${e.category ?? ""}:${name.replace(/[（(][^）)]*[）)]$/, "").trim()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...e, name });
+  }
+  return out;
+};
+/* asset-noun-filter:end */
 
 const SHOT_TIMING_GUIDE = `分镜时长（重要，按剧本内容定，不要拆碎镜）：Muse 一口气最多能生成30秒视频，分镜就按这个能力拆——优先5秒、10秒左右一个分镜，可以更长（12秒、15秒、20秒），内容连贯时甚至一镜到底（一镜20-30秒）。禁止默认拆成一堆2-3秒的碎镜：每镜至少5秒，单镜最长30秒。一个分镜可以包含一串连续动作和表情变化（如走过去→停下闻→抬头反应），在 action 里按先后写清这串动作，不要一个小动作就切一镜。切镜只发生在真需要的时候：换场景、换景别看细节、时间跳跃、笑点需要切近景；同一场景同一串动作能一镜走完就一镜走完。总时长由内容定：简单治愈日常15-25秒、剧情完整约30秒，内容实在长才超过30秒（视频分组单组最长30秒）。时长要匹配动作量（Muse Video 2 写法）：约10秒是提示词遵循最佳区间，动作多的内容优先拆成约10秒一镜/一组，长镜（15秒以上）只适合单一连续动作，不要把三四段不同动作塞进一个长镜；20秒以上的组模型可能自行加跳切，单一连续动作一镜到底时任务包会明说 one continuous shot, no cuts。30秒的视频通常只有3-5镜，甚至1镜。duration 填整数秒（5/8/10/12/15/20/30这类），group 按累计时长分组、每组不超过30秒（总时长≤30秒就只有1组）。`;
 
-/* 真实手机拍摄（v1.3.0，v1.4.1 起只管成片画面）：想象稿/分镜/运镜按
+/* 真实手机拍摄（v1.3.0，v1.4.1 起只管成片画面）：分镜/运镜按
    真实世界手机实拍写，与客户端分镜图/封面/视频任务包模板同一基线。
    资产锁定步除外：资产图按干净设定图/产品图风格（ASSET_CLEAN_BASELINE），
    资产增强融合也按干净风格，不带成片的杂物痕迹。 */
-const REAL_PHONE_GUIDE = "真实手机拍摄基线（硬规则，只管成片画面——成片想象稿/分镜/分镜图/封面/视频）：成片画面统一追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温），真实毛发一根根分明、真实材质纹理，干净明亮护栏（重要）：环境干净明亮整洁、家具崭新整洁、光线充足清爽（正向写 clean bright tidy home, fresh and well-kept），真实但整洁——真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗，负向加 shabby/worn/dirty/cluttered/dim，避免成片破旧；手机主摄透视与深景深为主，视频带手持微晃、构图修正、真实运动模糊与毛发动态，不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。禁止把画面写成动画/卡通/插画/3D渲染/CGI/建模/影棚棚拍/塑料玩偶感；分镜字段（动作/定格瞬间/景别/运镜/场景/衔接）和想象稿里不要出现动画风、卡通风格、3D渲染、CGI、影棚布光、棚拍、电影调色、塑料感、玩偶感、过度磨皮、美颜滤镜这类风格说法（剧情里出现动画片/卡通图案/玩偶道具本身可以，但不要当画面风格），视频步一致性自检会拦截这类词（只查成片画面）。资产锁定步除外：资产图（角色/场景/道具）是参考素材，按明亮奶油风家居杂志/样板间质感生成——米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、家具崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致，不加环境杂物/生活痕迹/磨损破旧感；不要把成片的杂物痕迹要求带进资产图，也不要因为资产图干净就把成片画面写成样板间，资产步干净整洁不拦截。";
+const REAL_PHONE_GUIDE = "真实手机拍摄基线（硬规则，只管成片画面——分镜/分镜图/封面/视频）：成片画面统一追求真实世界手机拍摄——像真人拿手机在真实生活里拍到的：第三人称手机跟拍/自拍/三脚架视角（镜头后的人不入画、不提主人身份），场景现有光源（窗边自然光或室内真实灯光，有方向有明暗衰减、轻微混合色温），真实毛发一根根分明、真实材质纹理，干净明亮护栏（重要）：环境干净明亮整洁、家具崭新整洁、光线充足清爽（正向写 clean bright tidy home, fresh and well-kept），真实但整洁——真实感来自手机手持/透视/毛发材质，不来自杂物、磨损、昏暗，负向加 shabby/worn/dirty/cluttered/dim，避免成片破旧；手机主摄透视与深景深为主，视频带手持微晃、构图修正、真实运动模糊与毛发动态，不过度磨皮美颜、不用影棚布光、不过度电影调色与 HDR。禁止把画面写成动画/卡通/插画/3D渲染/CGI/建模/影棚棚拍/塑料玩偶感；分镜字段（动作/定格瞬间/景别/运镜/场景/衔接）和剧本里不要出现动画风、卡通风格、3D渲染、CGI、影棚布光、棚拍、电影调色、塑料感、玩偶感、过度磨皮、美颜滤镜这类风格说法（剧情里出现动画片/卡通图案/玩偶道具本身可以，但不要当画面风格），视频步一致性自检会拦截这类词（只查成片画面）。资产锁定步除外：资产图（角色/场景/道具）是参考素材，按明亮奶油风家居杂志/样板间质感生成——米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、家具崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致，不加环境杂物/生活痕迹/磨损破旧感；不要把成片的杂物痕迹要求带进资产图，也不要因为资产图干净就把成片画面写成样板间，资产步干净整洁不拦截。";
 
 /* 剧本最佳实践（v1.4.0）：短视频结构骨架——钩子→铺垫/情境→升级
    （2-3个递进）→高潮/兑现→结尾（循环或互动）。剧本仍是一段话，
@@ -339,13 +383,13 @@ const STORYBOARD_GUIDE = `分镜拆解（业界最佳实践，重要）：每镜
 抽象词禁令（与剧本一致）：action/freezeMoment/continuity 禁止「沉思、很开心、若有所思、氛围感拉满」这类无效描述，一律可拍的具体动作、姿势、道具状态与画面；情绪只写进 expression 且落到具体面部/身体动作。
 分镜自检（拆完在心里逐项核对，不过就改，不要把自检写进分镜）：①首镜钩子成立吗（主体+冲突+视觉钩子、3秒内可读）？②每镜都有新信息/视觉变化吗（无同画面重复）？③景别曲线单调吗（连续同景别同机位≥3镜）？④结尾兑现/循环/互动落到了画面上吗？⑤总时长与动作量匹配吗（叙事点密度在参考区间附近、约10秒一组视频生成最佳、长镜只装单一连续动作串）？⑥切镜点在动作中吗、竖屏主体占比与字幕安全区留了吗？⑦action/expression/continuity 只写看得见的动作与张嘴表演、没写出声和字幕要求，台词/叫声/字幕只在 subtitle/sound 后期稿里吗？\n${SILENT_GUIDE}`;
 
-const PET_PERSONA = "核心人设（硬规则）：萌宠就是一个小小的人——人会做什么、能做什么，它就能做什么。它有完整的人类生活、职业、社交、情绪、表情和动作：自己起床、做饭、出门、上班、旅行、交朋友、谈恋爱、吵架、做决定，喜怒哀乐全都有，正常该是什么就是什么，不按宠物习性给它设限。以创作最高质量的自媒体内容为第一目的，主题、剧本、成片想象、分镜、神态、动作、台词、字幕和所有提示词都按这个来。它自己就是主人、独立自主过自己的生活，尽量不出现主人身份：不要主人出镜、不要主人视角叙事、不要等主人回家/主人喂食/主人逗它/被主人抱这类桥段，台词和字幕里也不要提主人。镜头是萌宠自拍、三脚架固定机位或第三人称跟拍，不是主人拿手机拍它。";
+const PET_PERSONA = "核心人设（硬规则）：萌宠就是一个小小的人——人会做什么、能做什么，它就能做什么。它有完整的人类生活、职业、社交、情绪、表情和动作：自己起床、做饭、出门、上班、旅行、交朋友、谈恋爱、吵架、做决定，喜怒哀乐全都有，正常该是什么就是什么，不按宠物习性给它设限。以创作最高质量的自媒体内容为第一目的，主题、剧本、分镜、神态、动作、台词、字幕和所有提示词都按这个来。它自己就是主人、独立自主过自己的生活，尽量不出现主人身份：不要主人出镜、不要主人视角叙事、不要等主人回家/主人喂食/主人逗它/被主人抱这类桥段，台词和字幕里也不要提主人。镜头是萌宠自拍、三脚架固定机位或第三人称跟拍，不是主人拿手机拍它。";
 
 /* 职业对白短剧档（v1.5.0）：与经典档并存的项目档。以下规则在
    formatProfile=dialogue-drama 时覆盖经典档冲突处（9:16/30秒/
    干净明亮/奶油资产/长镜下限/无配角/无文字）；经典档完全不变。 */
 const DRAMA_GUIDE = `职业对白短剧档（硬规则，覆盖上文经典档冲突处）：
-- 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、想象稿时间段、分镜总时长、叙事密度都按这个格式，不要写死9:16/30秒。横屏用空间构图讲故事：门框第一人称、街道跟拍、低角度拍建筑显高度差、柜台内外关系。
+- 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、分镜总时长、叙事密度都按这个格式，不要写死9:16/30秒。横屏用空间构图讲故事：门框第一人称、街道跟拍、低角度拍建筑显高度差、柜台内外关系。
 - 对白是剧情发动机：每个转折靠台词推进。剧本步同时产出对白表（dialogueLines：speaker 说话人、line 台词原文、channel 画内/画外/电话/系统提示、seconds 预估秒数、lipSync 是否露嘴对口型、reaction 对方反应）和伏笔与回收/账本（setupPayoffs：setup 埋点、payoff 回收、timing 回收时机、ledger 数字或道具状态）。重复梗要变奏升级（同一桥段第二次结果不同），结尾回收主要伏笔、算账闭环（收入/罚款/押金/扣款等数字前后对得上）。台词短、口语、带职业黑话与生活气，每句推进剧情或抖包袱，不写废话寒暄。
 - 场景是真实地点：老小区、水泥楼道、锈栏杆、裂墙、天台、小餐馆菜单墙、街边杂物等生活痕迹与适度磨损保留，真实但不脏乱失控、不猎奇贫穷。干净明亮护栏与奶油样板间基线在本档不适用，不要把地点写崭新整洁。
 - 社会配角允许出现：顾客/老板/路人以画外音、电话另一端、第一人称手部入画、腿部/背影背景、柜台后声音等低成本方式出现；这不等于主人身份，仍不写主人桥段。分镜写清谁入画、露多少、谁只出声。
@@ -375,14 +419,14 @@ const SOLO_ENGINES = [
 ] as const;
 const soloEngineOf = (id: string) => SOLO_ENGINES.find((e) => e.id === id);
 const soloEngineLibraryText = SOLO_ENGINES.map((e) => `${e.name}（id=${e.id}；适用：${e.fit}；节奏：${e.rhythm}）`).join("；");
-const SOLO_VARIABLES = "变量维度（每集至少变2项，生成时明确选定并落到剧本/想象稿）：开场方式（结果前置/声音先行/特写物件/对镜头一句话/环境空镜）、结尾方式（循环呼应/留白情绪/小反转/互动提问/下集钩子——下集钩子只是选项不是必备）、叙事视角（碎碎念/纯观察少台词/电话消息驱动）、场景数与节奏（单场景深挖/多场景跳跃）、笑点来源（翻车/误会/自嘲/意外物件/数字清单）。";
+const SOLO_VARIABLES = "变量维度（每集至少变2项，生成时明确选定并落到剧本与分镜）：开场方式（结果前置/声音先行/特写物件/对镜头一句话/环境空镜）、结尾方式（循环呼应/留白情绪/小反转/互动提问/下集钩子——下集钩子只是选项不是必备）、叙事视角（碎碎念/纯观察少台词/电话消息驱动）、场景数与节奏（单场景深挖/多场景跳跃）、笑点来源（翻车/误会/自嘲/意外物件/数字清单）。";
 const SOLO_ANTI_CLICHE = "反套路硬规则：禁止默认「采购→回家→吃饭→洗碗/小代价」链，禁止每集季节钩子，禁止小代价必出现，禁止默认出门采购回家吃饭；每集必须有一个具体怪癖/意外物件/专属细节（只属于这一集、换个主角就不成立的那种），台词避免通用治愈腔（不写放之四海皆准的暖心金句，写它此刻具体在想什么）；结构节拍可删减、重排、跳跃，不要求凑齐任何一套节拍。";
 
 /* 单人生活档（v1.6.0 起、v1.6.1 结构引擎库）：中间档——明亮精致生活
    实拍+横屏长片+生活对白+短镜插入。复用职业档对白表/账本/连续性/短镜
    基础设施，换掉风格与剧本规则；经典/职业档规则不变。 */
 const SOLO_GUIDE = `单人生活档（硬规则，覆盖上文经典档冲突处）：
-- 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、想象稿分段、分镜总时长都按这个格式，不要写死9:16/30秒，也不要用30秒上限话术。想象稿按目标时长分段写画面流。
+- 格式以任务给的画幅与目标时长为准（默认16:9横屏、约60/90/120秒），选题、分镜总时长都按这个格式，不要写死9:16/30秒，也不要用30秒上限话术。分镜按目标时长与引擎节奏分段。
 - 没有固定剧本骨架（v1.6.1 重要）：每集先定结构引擎——从15种引擎库选1个主引擎+至多1个副引擎，按所选引擎的节奏组织。原「日常触发→小欲望→出门采购→回家仪式→小代价笑点→情绪收尾带下集钩子」只是引擎库中的「小欲望仪式」一种，明确只是选项之一，禁止每集默认套用、禁止默认出门采购回家吃饭。引擎库：${soloEngineLibraryText}。
 - 选引擎规则：用户/灵感卡已定引擎就按定的写；未定时 AI 按主题选最贴合的主引擎+至多1个副引擎，不得硬套「小欲望仪式」，并把主/副引擎 id 填回 soloPrimaryEngine/soloSecondaryEngine（灵感卡填 soloEngine/soloEngineSecondary）。同一批灵感卡结构引擎互不重复。上下文给了其他项目最近已用引擎时避重（最近用过的降权/避开）；没给历史就不要编造历史。同一项目重新生成剧本且未锁定引擎时必须换主引擎（任务说明会给出抽定的新引擎或要求换一个）。
 - ${SOLO_VARIABLES}
@@ -1004,7 +1048,7 @@ export const Actions = {
   }),
 
   runGenerate: defineAction({
-    description: "真实生成两张候选图（部分成功保留成功图）。这是资产锁定步生图，风格是明亮奶油风家居杂志/样板间质感（米白奶油色墙面、浅木地板家具、米白布艺配芥末黄点缀、黄麻地毯、白纱帘、阳光斜洒、细木框抽象画、角落绿植，色彩清爽低饱和、家具崭新无磨损无杂物；场景尤其如此，角色/道具同样明亮干净精致；不追求手机随手拍的真实杂乱，真实手机拍摄只保留在分镜图/封面/视频成片），负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/杂物/磨损/破旧/AI感/漂浮/畸形爪子。资产图（角色三视图干净精致设定图/空场景干净整洁的场景设定图/道具干净的产品图，干净分离不变）必须带 storyContext（剧本+成片想象稿上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；formatProfile 分流资产风格：classic 奶油样板间、dialogue-drama 真实地点磨损、solo-life 中性干净明亮（奶油只限家里，超市街道餐馆按场所本身）。分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
+    description: "真实生成两张候选图（部分成功保留成功图）。这是资产锁定步生图，风格是明亮奶油风家居杂志/样板间质感（米白奶油色墙面、浅木地板家具、米白布艺配芥末黄点缀、黄麻地毯、白纱帘、阳光斜洒、细木框抽象画、角落绿植，色彩清爽低饱和、家具崭新无磨损无杂物；场景尤其如此，角色/道具同样明亮干净精致；不追求手机随手拍的真实杂乱，真实手机拍摄只保留在分镜图/封面/视频成片），负向词含3D渲染/CGI/动画/卡通/插画/塑料感/玩偶感/杂物/磨损/破旧/AI感/漂浮/畸形爪子。资产图（角色三视图干净精致设定图/空场景干净整洁的场景设定图/道具干净的产品图，干净分离不变）必须带 storyContext（剧本+主题/对白表/账本上下文）判断形态与真实尺度，画面干净分离；用户增强提示词经 aiStage kind=enhance 融合后拼进 prompt 且不破坏干净分离；formatProfile 分流资产风格：classic 奶油样板间、dialogue-drama 真实地点磨损、solo-life 中性干净明亮（奶油只限家里，超市街道餐馆按场所本身）。分镜图与封面不在空间生成，走旁聊提示词交接真参考锁定资产文件。",
     request: generateInput,
     response: z.object({
       slots: z.array(slotOut),
@@ -1206,15 +1250,15 @@ export const Actions = {
         .onConflictDoUpdate({ target: schema.saveStatus.projectId, set: values });
       // 不 invalidateQueries：界面自己轮询 getSaveStatus 更新状态。
       // 无差别失效会让客户端重拉整份 state（全部项目+图片），手机上
-      // 看起来像整页刷新重进，还会和进第7步自动检测形成循环。
+      // 看起来像整页刷新重进，还会和进第6步自动检测形成循环。
       return { ok: true };
     },
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/成片想象稿/资产提取/先想象后拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（想象稿/分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），想象稿与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共9步）：选萌宠→说主题→剧本→成片想象（先想象成片写成想象稿）→资产锁定（依据剧本+想象稿提取资产）→分镜拆解→分镜图→生成视频→发布包。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/资产提取（只分析名词实体）/按剧本拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），剧本与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共8步，v1.8.0 删除成片想象步）：选萌宠→说主题→剧本→资产锁定（依据剧本+主题/对白表/账本提取名词实体资产）→分镜拆解（按剧本+对白表/账本/已锁定资产名拆）→分镜图→生成视频→发布包。资产只分析名词实体：角色/场景地点/道具物件，方位词组（窗边/桌边/沙发旁）与动作、情绪、天气、氛围一律不建卡，提取提示词规则+确定性过滤双层把关，手动卡不受限、已有卡不自动删。旧项目已有 vision 数据保留在 JSON 里不展示不使用，旧步号映射到新8步。",
     request: z.object({
-      kind: z.enum(["topic", "script", "vision", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
+      kind: z.enum(["topic", "script", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
       brief: z.string().max(4000),
       context: z.string().max(14000),
@@ -1234,7 +1278,6 @@ export const Actions = {
       soloPrimaryEngine: z.string(),
       soloSecondaryEngine: z.string(),
       script: z.string(),
-      vision: z.string(),
       scenes: z.array(
         z.object({
           title: z.string(),
@@ -1265,7 +1308,7 @@ export const Actions = {
       const aspect = args.aspectRatio ?? (drama || solo ? "16:9" : "9:16");
       const target = args.targetDuration ?? (drama || solo ? 90 : 30);
       const empty =
-        "其余字段填空字符串（vision 只在想象稿/拆分镜任务里填；soloPrimaryEngine/soloSecondaryEngine 与 options 的 soloEngine/soloEngineSecondary 只在单人生活档选题/剧本任务填引擎 id、其余填空字符串）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
+        "其余字段填空字符串（soloPrimaryEngine/soloSecondaryEngine 与 options 的 soloEngine/soloEngineSecondary 只在单人生活档选题/剧本任务填引擎 id、其余填空字符串）、options/scenes/shots/entities/dialogueLines/setupPayoffs 填空数组（对白短剧档剧本任务除外，见任务说明）。";
       const task =
         args.kind === "topic"
           ? `生成 4 个不同的选题角度，每个填 options 一项：topic 选题、hook 开头钩子（前3秒抓人，从钩子类型库选：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，写成具体画面、禁止打招呼式铺垫）、script 一句话剧情梗概（只是方向，不是剧本；一句话说清「承诺+兑现」，陌生人听一遍能复述，一条只讲一个核心冲突/反转）。萌宠就是一个小小的人，按完整人类生活、职业、社交和情感想角度，角度要彼此明显不同，以内容质量和看点为先。\n${SCRIPT_GUIDE}${empty}`
@@ -1274,12 +1317,10 @@ export const Actions = {
 script 填一段完整的故事，约150-300字，一段话写完（不要分段、不要标题、不要列表）：起因、经过、转折或笑点、结尾都讲清楚，让人读完就知道这条视频演什么；萌宠的性格和情绪变化在故事里自然带出来。开头第一句就要有画面感和钩子，能勾住人看下去。
 不要写场次、时间段、镜头景别运镜、字幕文案、叫声提示这些详细字段——那些是下一步分镜拆解的事，这一步只讲故事。例外：上下文内容方向是唱歌对口型/开口说话吐槽时，故事里要把关键歌词/台词写出来（唱什么、说什么、情绪怎么变），这是这个方向的灵魂。唱歌方向按主题里定的那首歌写（歌名歌手不要换、不要编造榜单名次），写清唱哪一段、为什么这首歌适合它唱；吐槽方向对象任意——时事热点、事物现象、生活里的一切都可以吐槽，不限定主人（也尽量别写主人）。即使上下文里有旧版的详细剧本，也不要照它的格式写，只写一段话故事。
 故事要能拍成 9:16 竖屏萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，职业、社交、情绪、表情和动作都按完整人类生活写，正常该是什么就是什么；多只萌宠时写清谁在做什么、不混淆。\n${SCRIPT_GUIDE}\nscenes 填空数组。${empty}`
-            : args.kind === "vision"
-              ? `只写成片想象稿，不拆分镜：基于剧本，先想象这条视频做好后的样子、从头到尾看一遍，把想象写进 vision 字段。shots/scenes 填空数组。\n${VISION_GUIDE}\n${SHOT_TIMING_GUIDE}\n${REAL_PHONE_GUIDE}\n萌宠就是一个小小的人：想象稿按完整人类生活和情感写，每段的表情和肢体表演正常给足，该夸张就夸张、该平静就平静。想象稿时间段与剧本骨架对齐：开头0-3秒就是钩子画面（主体+冲突+视觉钩子、静音可读），中段是2-3个递进升级，高潮段是兑现帧，结尾停在循环回开头或互动问题落点；叙事点密度参考12-15秒4-5个、25-35秒7-9个、45-60秒10-14个（叙事点≠切镜数，长镜内含多个递进点）。\n${SCRIPT_GUIDE}\n${empty}`
               : args.kind === "scene"
               ? `只重写用户指定的这一场，scenes 只填一场（title/action/dialogue/emotion），与前后场衔接。${empty}`
               : args.kind === "storyboard"
-                ? `先想象后制作：先想象这条视频做好后的成片样子（或按上下文已有的成片想象稿），再从想象稿拆分镜表。分两步输出：①vision 填成片想象稿——上下文已经有「成片想象稿」且用户要求按现有想象稿拆时，把它原样抄回 vision、一字不改，分镜严格照它拆；上下文没有想象稿时，先按下面方法想象成片写出 vision，再照它拆。②shots 填分镜表，严格从 vision 的时间段和画面流拆：每镜对应想象稿的一段，时长与想象稿时间段对齐，切镜点、表演、运镜、字幕声音落点都照想象稿，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕稿短句（每句不超过12字；长镜可以一句对应其中一个落点，没有合适字幕填空；只是后期手动加的字幕稿，生成画面不上字幕），meow 写后期声音稿：默认写用户后期手动配的声音（如「后期手动配：萌宠叫一声/环境声/音乐」，没有填空），生成视频本身无声；上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期手动配演唱/说话：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 只写嘴巴按节奏开合的口型表演并明说不出声（不写唱出声/开口说话出声、不写台词引号），expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）。\n${VISION_GUIDE}\n${SCRIPT_GUIDE}\n${STORYBOARD_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}\n${REAL_PHONE_GUIDE}
+                ? `按剧本拆分镜表（依据剧本+对白表/账本/已锁定资产名）：shots 填分镜表，严格照剧本的故事顺序与画面拆：每镜对应剧本的一段情节，时长与剧本节奏对齐，切镜点、表演、运镜、字幕声音落点都照剧本与对白表，场景名沿用已锁定资产名，不许另编一套。剧本只是一段完整故事，不要漏掉关键情节，也不要加故事里没有的戏。镜数由内容决定、宁少勿碎：能一镜走完的不要切，能10秒讲完的不要拆成三镜。shotSize 只写景别、机位角度和起始构图，camera 按下面运镜方法逐镜设计（长镜运镜要撑满整镜、写清运动弧线和落点；一镜到底写清整段镜头路径），continuity 写清这一镜怎么接到下一镜：同一串动作顺着运镜走完就不切，真要切就在动作完成/视线移动/声音衔接的自然点切，并写清前后姿势、位置、道具、光线如何接上。action 写这一镜内的连续动作串（按先后顺序，如「走过去→停下闻碗→抬头看镜头→坐下」），不要复述萌宠外形毛色配饰，也不要堆抽象情绪词。freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。expression 按下面神态方法写：像给真人演员写表演，逐镜按剧情写情绪、强度、具体面部/身体动作和变化，该夸张就夸张、该平静就平静。scene 写所用场景名称，subtitle 写后期字幕稿短句（每句不超过12字；长镜可以一句对应其中一个落点，没有合适字幕填空；只是后期手动加的字幕稿，生成画面不上字幕），meow 写后期声音稿：默认写用户后期手动配的声音（如「后期手动配：萌宠叫一声/环境声/音乐」，没有填空），生成视频本身无声；上下文内容方向是唱歌对口型/开口说话吐槽时，meow 写「后期手动配演唱/说话：<这一镜的歌词/台词>」，subtitle 写同一句歌词/台词，action 只写嘴巴按节奏开合的口型表演并明说不出声（不写唱出声/开口说话出声、不写台词引号），expression 与歌词/台词情绪对齐（嘴型开合、眉眼、表情和肢体动作随句意演到位，该夸张就夸张）。\n${SCRIPT_GUIDE}\n${STORYBOARD_GUIDE}\n${SHOT_TIMING_GUIDE}\n${EXPRESSION_GUIDE}\n${CAMERA_GUIDE}\n${REAL_PHONE_GUIDE}
 ${empty}`
                 : args.kind === "shot"
                   ? `只重写用户指定的这一镜，shots 只填一镜，字段同分镜表（shotSize 只写景别/机位/起始构图，camera 按运镜方法写，expression 按神态方法写清情绪强度与具体面部/身体动作，freezeMoment 写定格瞬间一句话只落一个场景），与前后镜衔接（能一镜走完不切、真要切就在自然点切，衔接写法同分镜表；神态与前后镜衔接，按剧情演）。
@@ -1294,13 +1335,13 @@ ${CAMERA_GUIDE}
 ${REAL_PHONE_GUIDE}
 ${empty}`
                   : args.kind === "expression"
-                  ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：萌宠就是一个小小的人，像给真人演员写表演一样逐镜按剧情写（情绪+强度+具体面部动作+身体语言+变化触发点），该开心大笑、震惊、落泪、生气就照实写，该平静就写平静，不预设大多数镜无表情、不限制强表情次数和强度。结合这一镜的动作、字幕、声音、成片想象稿和前后镜判断情绪怎么走，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在表情表演重要、需要看清脸时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
+                  ? `只为已有分镜补/重写神态和定格瞬间，不改剧情：shots 必须与上下文现有分镜同数量、同顺序逐镜对应。每镜按下面神态方法写 expression：萌宠就是一个小小的人，像给真人演员写表演一样逐镜按剧情写（情绪+强度+具体面部动作+身体语言+变化触发点），该开心大笑、震惊、落泪、生气就照实写，该平静就写平静，不预设大多数镜无表情、不限制强表情次数和强度。结合这一镜的动作、字幕、声音、剧本和前后镜判断情绪怎么走，抽象词落成具体动作。同时每镜写 freezeMoment 定格瞬间：freezeMoment 写定格瞬间（重要）：这一镜最有代表性的静图瞬间，一句话写清主体姿势+位置+正在做的那一下（如「小猫坐在考场门口台阶上，抬起一只爪子正要推开玻璃门，书包滑到肩膀一侧」）。分镜图只画这一个瞬间，所以必须只落在一个场景、一组姿势里：一镜跨两个场景时选最有代表性的那个场景定格，不要把两个场景写进同一句；不要写动作链、不要箭头串多个动作；神态与定格瞬间必须一致——定格那一刻有表情就写具体表情、没表情就写无表情，禁止神态写无表情而定格瞬间里又有明显表情（或反过来）。已有定格瞬间且与动作神态一致的原样抄回，缺的或跨两场景的重新定。神态与无表情标记矛盾时以定格瞬间那一刻的状态为准修正 expression（定格有表情就写具体表情、没表情就写无表情自然状态，不要两边打架）。shotSize 只在表情表演重要、需要看清脸时改成近景或面部特写，其余镜原样抄回；其余字段（duration/camera/action/scene/continuity/subtitle/meow/group）全部原样抄回，不要增删镜、不要改动作和运镜。
 ${EXPRESSION_GUIDE}
 ${empty}`
                   : args.kind === "enhance"
-                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/成片想象稿，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定、干净分离与资产干净风格不让步：增强片段必须保持明亮奶油风家居杂志/样板间质感（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，不加环境杂物/生活痕迹/磨损破旧感；用户明确要求做旧/破旧状态时才按他的来），用户要求动画/卡通/CGI/塑料玩偶感时改写成最接近的干净写实版本，不要把这类词写进片段。${empty}`
+                  ? `资产增强提示词融合：用户对这项资产的 AI 生成图不满意，写了附加要求（在用户要求里）。把用户的话增强融合成一段英文生图提示词片段，填进 script 字段（只填这一段英文，不要解释、不要标题）。要求：①把用户意图展开成具体可画的视觉细节——颜色、材质、光线、构图、氛围、要改掉什么、要加上什么，写得比用户原话更明确、更可执行；②结合上下文里这项资产的类型/名称/剧本/对白表/账本，让增强与剧情一致；③绝不破坏干净分离：场景资产仍是空场景（严禁出现猫/任何动物/人物，用户说加猫也要改写成场景本身的变化）、角色仍是同一只萌宠三视图合图（已有参考图时不改毛色眼色配饰等身份，除非用户明确说改外形）、道具仍是单个道具干净背景；场景和道具按完整人类生活的真实场所与物件写，不缩成宠物用品或迷你版；④用户要求与剧情冲突时以用户要求为准（这是他的修正），但身份锁定、干净分离与资产干净风格不让步：增强片段必须保持明亮奶油风家居杂志/样板间质感（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，不加环境杂物/生活痕迹/磨损破旧感；用户明确要求做旧/破旧状态时才按他的来），用户要求动画/卡通/CGI/塑料玩偶感时改写成最接近的干净写实版本，不要把这类词写进片段。${empty}`
                   : args.kind === "extract"
-                  ? `结合剧本和成片想象稿提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）：category 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本/想象稿里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本分镜里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/想象稿里真实出现的，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
+                  ? `结合剧本（+主题/对白表/账本）提取资产清单填 entities（资产锁定在分镜拆解之前，这一步不依赖分镜）。\n${ASSET_NOUN_GUIDE}\ncategory 只能是 角色/场景/道具 之一。name 必须把这项资产在剧情里的真实形态写清楚、不许含糊：场景名用剧本里的叫法（后续分镜 scene 字段会沿用这个名字）；道具按剧情里的真实身份和尺度命名——萌宠过的是完整人类生活，它要坐/等/上的校车就叫「黄色校车（真车）」，不要只叫「汽车」，也不要写成宠物玩具或迷你版；剧本明确写了玩具/模型/微缩的才叫「玩具校车模型」这类名字；食物、家具、工具同理，写清是什么、什么状态（如「温羊奶拌鸡肉碎」）。角色只写名字，不要描写外形毛色配饰（形象以三视图参考图为准）；角色名照本项目已选定萌宠/剧本里的称呼，剧本里只有泛称就写泛称（如「小猫」），不要从别处借名字、不要编造名字。资产卡没有描述字段，不要输出任何锁定特征/外形描述——生图时会把剧本和分镜上下文直接带给生图 AI 判断样子。只提取剧本/对白表/账本里真实出现的名词实体，不要编造。上下文里已经列出的资产不要重复提取——名称相近、指同一角色/场景/道具的也算已有（已有「校车」就不要再提取「黄色校车（真车）」），不要换个名字再提取一遍；只提取还没有建卡的，全部已有时 entities 填空数组。${empty}`
                   : `生成抖音发布包：title 标题（一句话带萌宠和本条看点+钩子）、body 正文（1-2句）、tags 为5-8个标签（空格分隔、带#，含萌宠相关标签）、pinned 置顶评论（抛互动问题）、coverText 封面大字（短，悬念标题：只给一半信息、逼人点进来，配故事里情绪最强的一帧做封面；不要把兑现/结局写在封面上剧透）。title 同理带钩子悬念但不剧透兑现，pinned 置顶评论抛能站队的具体互动问题（与剧本互动结尾呼应，没有就新抛一个）。萌宠就是一个小小的人，文案按它的完整人类生活和情绪写，看点正常放大，不把它写成被饲养的宠物。${empty}`;
       const soloEngineNote = (() => {
         if (!solo) return "";
@@ -1319,9 +1360,7 @@ ${SOLO_GUIDE}${soloEngineNote}
 本项目格式：${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}，目标约${target}秒。${args.kind === "script"
         ? `剧本任务按单人生活档执行：先定结构引擎（见上），script 写约400-700字一段话完整故事、按所选引擎节奏写顺（节拍可删减重排跳跃，不凑固定链），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，自言自语/碎碎念/电话/店员路人画外音为主，reaction 可空，预估秒数合计接近${target}秒的对白量、留出动作插入时间），setupPayoffs 填3-6条道具账本（关键道具/食物来源与去向）；关键台词在故事里带出，对白表是台词唯一完整版。不强制核心冲突/递进升级/钩子类型库。`
         : args.kind === "storyboard" || args.kind === "shot"
-          ? `分镜任务按单人生活档执行：总时长约${target}秒，主镜5–8秒+插入/反应2–3秒，用镜头词库（环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState（continuityState 含穿搭=…+标志色配饰+道具食物状态），subtitle 填这一镜台词原文（与对白表一致），meow 填后期配音与环境声稿；纯插入镜不提主角名字，有主角的镜写主角名字；表情大半1–2档、高潮3档；group 按8–12秒一组填。分镜节奏服从剧本/想象稿所用的结构引擎，节拍可删减重排跳跃，不把分镜凑成采购-回家-吃饭-代价链（引擎是小欲望仪式时除外）。`
-          : args.kind === "vision"
-            ? `想象稿按单人生活档执行：约500-800字，按本集结构引擎的节奏与目标时长约${target}秒分段写画面流（节拍可删减、重排、跳跃，不凑固定链），变量维度至少变2项并落到画面（开场/结尾/视角/场景节奏/笑点来源），碎碎念节奏、食物道具插入、换装节点、精致生活实拍画面写清；不要30秒上限话术。`
+          ? `分镜任务按单人生活档执行：总时长约${target}秒，主镜5–8秒+插入/反应2–3秒，用镜头词库（环境交代/跟拍/过肩/第一人称爪子/自拍碎碎念/食物俯拍特写/道具插入/反应近景/情绪空镜），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState（continuityState 含穿搭=…+标志色配饰+道具食物状态），subtitle 填这一镜台词原文（与对白表一致），meow 填后期配音与环境声稿；纯插入镜不提主角名字，有主角的镜写主角名字；表情大半1–2档、高潮3档；group 按8–12秒一组填。分镜节奏服从剧本所用的结构引擎，节拍可删减重排跳跃，不把分镜凑成采购-回家-吃饭-代价链（引擎是小欲望仪式时除外）。`
             : args.kind === "extract"
               ? "资产提取按单人生活档执行：角色 lockNote 写标志色配饰（贯穿全片）与换装链（雨衣/家居服/浴帽等）；场景按场所类型命名（家里可奶油，超市/街道/餐馆按场所本身，lockNote 写招牌等剧情文字准确字样）；道具含食材、包装、灶具等（lockNote 写包装文字/颜色款式）。不要提取第二只主角宠物。"
               : args.kind === "enhance"
@@ -1339,8 +1378,6 @@ ${DRAMA_GUIDE}
         ? `剧本任务按对白短剧档执行：script 写约400-700字一段话完整故事（职业身份、冲突升级、重复梗变奏、结尾回收/算账闭环），dialogueLines 填完整对白表（约${target <= 60 ? "10-16" : target <= 90 ? "14-22" : "18-28"}句，预估秒数合计接近${target}秒的对白量、留出动作反应时间），setupPayoffs 填3-6条伏笔与回收/账本；关键台词在故事里带出，对白表是台词唯一完整版。`
         : args.kind === "storyboard" || args.kind === "shot"
           ? `分镜任务按对白短剧档执行：总时长约${target}秒，镜数按对白节奏定（对白/反应/插入镜2–4秒为主，动作/交代镜5–10秒），不要套经典档长镜下限；每镜必填 shotType/speaker/dialogueChannel/continuityState，subtitle 填这一镜的台词原文（与对白表一致、不要另编），meow 填后期配音与环境声拟音稿。`
-          : args.kind === "vision"
-            ? `想象稿按对白短剧档执行：约500-800字，按时间段写到约${target}秒，对白节奏、反应镜切点、插入镜、真实地点空间、画外配角与手部入画、结尾回收落帧都写清；不要写干净明亮样板间。`
             : args.kind === "extract"
               ? "资产提取按对白短剧档执行：角色提取穿戴版身份资产（name 写清如「主角名（职业穿戴版三视图）」，lockNote 写职业装/帽子/背带/箱包样子与Logo准确字样）；场景按真实地点命名（lockNote 写招牌/菜单墙等剧情文字准确字样与生活痕迹）；道具含随身箱包、车辆（真实尺度）、招牌等（lockNote 写Logo字样/颜色款式/磨损状态）。经典档 entities 的 lockNote 填空字符串，本档必填。"
               : args.kind === "enhance"
@@ -1369,8 +1406,7 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
             soloPrimaryEngine: z.string(),
             soloSecondaryEngine: z.string(),
             script: z.string(),
-            vision: z.string(),
-            scenes: z.array(
+                  scenes: z.array(
               z.object({
                 title: z.string(),
                 action: z.string(),
@@ -1424,6 +1460,11 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
           if (o.soloEngine) used.add(o.soloEngine);
           if (!soloEngineOf(o.soloEngineSecondary) || o.soloEngineSecondary === o.soloEngine) o.soloEngineSecondary = "";
         }
+      }
+      // 资产名词过滤兜底（v1.8.0）：AI 漏出的方位词组/非名词在返回前
+      // 确定性丢弃（海边→海滩等先规范化），客户端建卡前再过滤一遍。
+      if (args.kind === "extract") {
+        result.entities = filterAssetNounEntities(result.entities);
       }
       return result;
     },
