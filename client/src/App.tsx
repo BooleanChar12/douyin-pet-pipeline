@@ -9,7 +9,7 @@ const FIELDS = actionFields<typeof Actions>();
 /** 空间版本号：与源码根目录 VERSION 文件、space.json 的 version 字段三处同步。
  *  每次改空间必须升版本（修bug升补丁号/新功能升次版本/大改升主版本）、
  *  写 CHANGELOG.md、重新打带版本号的复刻包；别的 Muse 更新按 UPDATE.md 走。 */
-const APP_VERSION = "1.8.1";
+const APP_VERSION = "1.9.0";
 
 /* 抖音萌宠视频流水线（通用版，v1.8.0 起 8 步：成片想象步已删除，
    剧本之后直接资产锁定、分镜直接按剧本拆）
@@ -1222,7 +1222,8 @@ const BUILD_FACTORY_TEXT = `请帮我建一个「抖音萌宠视频流水线」�
 - 图片必须真生成，不用占位图；未验证项（真机分享）如实列出。不要安装第三方代码，不要要求新 Key。
 - 宇宙库去重（v1.5.1 起，重要）：萌宠宇宙库里同一资产只显示一份，复用进别的项目的副本不是新资产、不再重复入列。聚合时按资产身份去重：优先沿复用来源链（reusedFrom 的源项目+原编号/原路径）追溯到最初原件归为同一身份，来源记录缺失的旧数据靠图片内容指纹（服务端 blob etag+字节数，字节一致才算同一张）兜底；角色、场景、道具三类同理，不同图片哪怕同名绝不误合并。保留条优先最初原件（无复用来源、项目最早），原件所在项目已删除时保留现存副本中的一条，不能把资产去没；显示的来源项目/原编号/原路径用保留条的。所有入口一致去重、计数按去重后算：第1步「从宇宙库选萌宠（N只）」计数与列表、资产步每卡「从宇宙库选」面板、资产步自动匹配复用提示、图片库。当前项目已复用过该资产时，去重后的那一条按别名（原件与各副本的 key）比对正确标记「已添加/已在本项目」不可重复选。选中复用时来源记录指向保留条/最初原件，不形成副本的副本链；复制仍是真复制、源项目删除不影响本项目。只在宇宙库聚合展示层去重，不删任何项目里的图片，旧项目内容不回改。
 - 长片分镜防超时（v1.8.1 起，重要）：60 秒以上的分镜拆解服务端按约 30 秒一段分段并行生成（60 秒拆 2 段、90 秒拆 3 段、120 秒拆 4 段，按对白表顺序均分、每段带完整剧本/对白表/账本/资产名上下文并写清承接关系、单段失败重试一次），拼成完整分镜表；禁止一次调用拆完整张长片分镜表（90 秒十几镜实测必然 inference timed out）。每个 AI 任务只要求它真正产出的字段（不再全字段逐个填空），分镜类任务（拆分镜/单镜/运镜/补神态）只带分镜专用精简规则（不塞引擎库全文/资产规则/剧本结构/经典档长镜规则进单人生活与职业档），每镜字段限长（action≤70字、expression≤60字、camera≤60字、freezeMoment≤45字、continuity≤45字、continuityState≤50字、meow≤35字、shotSize≤30字）；运镜只回 shotSize+camera、补神态只回 expression+freezeMoment+shotSize，不抄回整张分镜表；客户端分镜类上下文不重复塞整份档位规则/核心人设/引擎库，重新拆分镜不带旧分镜表；生成超时界面提示中文并可重试，已有内容不丢。经典档约 30 秒分镜仍一次拆完、规则不变。
-- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.8.1（2026-12-21，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.8.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
+- AI 生成实时输出（v1.9.0 起，重要）：底层模型接口只有整段返回、没有逐字流式，禁止假进度/假流式；每个 AI 生成入口都拆成更小段逐段返回、先到先显示——灵感先联网搜索显示来源再 3 张卡并行逐张出现，AI想象选题两批并行，剧本分两段（经典前/后半段顺序写；职业/单人生活先故事后对白表+账本），资产分析按角色/场景/道具三类并行逐类建卡，分镜按段并行（长片约30秒一段、经典两段）每段完成立刻显示该段分镜，运镜/补神态每批最多6镜并行逐批落表，发布包两段并行逐段填，增强融合/识图/复用匹配也登记。资产生图逐张返回：两张候选各一个请求哪张先好先显示，批量生成逐项排队/生成中/完成/失败。生成面板固定在底部导航上方，一眼看出正在生成什么、当前阶段、已用时、已产出多少（字数/镜数/段数/张数）、最近一次新输出在什么时候；长时间无输出明确提醒（文本40秒提醒、100秒可重试；生图75/150秒），报错中文说明并可重试、只补没回来的段、已产出保留，单段失败自动重试一次。页面无感更新：不整页刷新、不跳滚动、不打断正在看/编辑的内容；面板可折叠，完成后自动收起可展开回看。服务端 aiStage 支持 part 分段参数、aiInspiration 支持 phase=search/cards+cardIndex 单卡，不传时旧行为不变；无 DB 迁移。
+- 版本管理与手动拉取更新（重要）：空间有语义化版本号，当前 v1.9.0（2026-12-22，基线 v1.0.0）。版本号三处同步：源码根目录 VERSION 文件、space.json 的 version 字段、client/src/App.tsx 的 APP_VERSION 常量；设置页「关于」和首页页脚显示版本号。源码唯一源头是 GitHub 公开仓库 BooleanChar12/douyin-pet-pipeline（main 分支），任何 Muse 可直接拉取、无需授权（推送仍需仓库主权限），根目录 SYNC.md 写明首次安装与手动拉取更新流程，另有 CHANGELOG.md（每条写版本/日期/改了什么/是否动数据结构/迁移说明）和 UPDATE.md（离线复刻包更新流程）。别的 Muse 首次安装：直接拉取 main 全部源码（公开仓库无需授权）→逐文件照抄创建 fullstack 空间不自由发挥（slug 两处系统强制适配除外）→记录本地 VERSION 三处一致→按验收清单自测汇报。没有自动同步：平时打开/使用空间不检查版本、不比对、不拉取；只有用户明确说拉取/更新/拉最新版时，才从公开仓库拉最新版：先比对仓库 VERSION 与本地、读 CHANGELOG 本地版之后每条、备份本地数据、只换源码保留本地项目数据图片（app.db、blobs/、pet-factory/ 素材目录绝不覆盖删除）、只跑新增迁移、自测汇报旧版→新版；无新版不动、不降级。禁止本地私自改源码与仓库分叉，本地改动先汇报用户；正式改动必须升版本（修bug升补丁号、新功能升次版本、大改升主版本）、三处同步、CHANGELOG.md 最上面加一条、重新打复刻包且文件名带版本号（如 抖音萌宠视频流水线-复刻包-v1.8.0.zip，包内含 VERSION/CHANGELOG.md/UPDATE.md/SYNC.md/安装说明/文件清单与哈希，只含代码与规则不含项目数据图片密钥，只当离线备份）、并把源码推回仓库 main。这条规则同时写进 AGENTS.md、SYNC.md 与安装说明，更新时不要删掉。设置页「拿去其他 Muse 用」除复制建厂文本外，还有一键复制「拉仓库建空间指令」按钮，「关于」显示仓库地址与手动拉取说明。`;
 
 const SYNC_INSTRUCTION_TEXT = `请从 GitHub 仓库拉取「抖音萌宠视频流水线」空间源码，建一个一模一样的空间：
 
@@ -1282,6 +1283,71 @@ function AutoGrowTextarea({ label, value, onChange, placeholder = "" }: {
   );
 }
 
+/* ---------- AI 生成实时输出（v1.9.0） ----------
+ * 底层模型接口只有整段返回、没有逐字流式，所以每次生成都拆成更小
+ * 的段（分镜按段、剧本分两段、资产按类别、灵感先搜索再逐卡、生图
+ * 逐张），哪段先回来就先显示哪段。生成面板固定在底部导航上方，
+ * 不整页刷新、不跳滚动、不打断正在看/编辑的内容；一眼能看出正在
+ * 生成什么、已用时、已产出多少、最近一次新输出在什么时候、是正常
+ * 生成中还是长时间无输出/已报错。报错中文说明并可重试。 */
+type GenStatus = "queued" | "running" | "done" | "error";
+interface GenItem {
+  label: string;
+  status: GenStatus;
+  startedAt: number | null;
+  finishedAt: number | null;
+  /** tick 兜底计时（每秒+1）：时钟被冻结/后台节流时已用时也照常走。 */
+  startedTick: number | null;
+  finishedTick: number | null;
+  error: string;
+}
+interface GenTask {
+  id: string;
+  title: string;
+  status: GenStatus;
+  stage: string;
+  produced: string;
+  lines: string[];
+  items: GenItem[];
+  startedAt: number;
+  finishedAt: number | null;
+  lastOutputAt: number;
+  startedTick: number;
+  finishedTick: number | null;
+  lastOutputTick: number;
+  error: string;
+  collapsed: boolean;
+  retry: (() => void) | null;
+  retryLabel: string;
+  /** 长时间无输出的提醒阈值（秒）：文本段与生图节奏不同。 */
+  stallWarnSec: number;
+  stallRetrySec: number;
+}
+
+const fmtElapsed = (ms: number): string => {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  return sec < 60 ? `${sec}秒` : `${Math.floor(sec / 60)}分${sec % 60}秒`;
+};
+
+/** 生成报错一律中文说明，不把英文 toast 甩给用户。 */
+function genErrorZh(e: unknown, what = "这次生成"): string {
+  const msg = e instanceof Error ? e.message : String(e ?? "");
+  if (/timed out|timeout|could not confirm/i.test(msg)) {
+    return `${what}超时了，结果没回来。已产出的部分都保留着，点重试只补没回来的部分，已有内容不会丢。`;
+  }
+  if (/network|fetch|connection|offline|load failed/i.test(msg)) {
+    return `${what}时网络断了或连不上。检查一下网络，点重试继续，已产出的部分保留着。`;
+  }
+  if (/rate|quota|limit|429|too many/i.test(msg)) {
+    return `${what}被限流了（短时间生成太多）。等一会儿再点重试。`;
+  }
+  if (/schema|validation|invalid/i.test(msg)) {
+    return `${what}返回的内容格式不对，没法用。点重试再生成一次。`;
+  }
+  if (/[\u4e00-\u9fff]/.test(msg) && msg.length <= 120) return msg;
+  return `${what}失败了。点重试再试一次，已产出的部分保留着，已有内容不会丢。`;
+}
+
 export function App() {
   const queryClient = useQueryClient();
   // 整份 state（全部项目+图片）只在明确失效时重拉：切回前台/重连不
@@ -1308,6 +1374,94 @@ export function App() {
   const [pickedIdea, setPickedIdea] = useState("");
   const seenIdeasRef = useRef<string[]>([]);
   const [toast, setToast] = useState("");
+  /* AI 生成实时输出面板（v1.9.0）：所有 AI 生成入口（灵感/AI想象/
+   * 剧本/对白/资产分析/分镜/运镜/神态/发布包/增强融合/识图/复用
+   * 匹配/资产生图）都在这里登记任务，分段产出逐段追加显示。 */
+  const [genTasks, setGenTasks] = useState<GenTask[]>([]);
+  const [genNow, setGenNow] = useState(() => Date.now());
+  const [genTick, setGenTick] = useState(0);
+  const genTickRef = useRef(0);
+  const genTaskSeqRef = useRef(0);
+  useEffect(() => {
+    if (!genTasks.some((t) => t.status === "running" || t.status === "queued")) return;
+    const timer = setInterval(() => {
+      genTickRef.current += 1;
+      setGenTick(genTickRef.current);
+      setGenNow(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [genTasks]);
+  const startGenTask = useCallback((init: {
+    title: string; stage: string; items?: string[];
+    stallWarnSec?: number; stallRetrySec?: number;
+  }): string => {
+    const id = `gen${++genTaskSeqRef.current}`;
+    const now = Date.now();
+    setGenNow(now);
+    setGenTasks((prev) => [...prev.slice(-5), {
+      id, title: init.title, status: "running", stage: init.stage,
+      produced: "", lines: [],
+      items: (init.items ?? []).map((label) => ({
+        label, status: "queued" as GenStatus, startedAt: null, finishedAt: null,
+        startedTick: null, finishedTick: null, error: "",
+      })),
+      startedAt: now, finishedAt: null, lastOutputAt: now,
+      startedTick: genTickRef.current, finishedTick: null, lastOutputTick: genTickRef.current,
+      error: "", collapsed: false, retry: null, retryLabel: "重试",
+      stallWarnSec: init.stallWarnSec ?? 40, stallRetrySec: init.stallRetrySec ?? 100,
+    }]);
+    return id;
+  }, []);
+  const patchGenTask = useCallback((id: string, partial: Partial<GenTask>) => {
+    const synced: Partial<GenTask> = { ...partial };
+    if (partial.startedAt !== undefined) synced.startedTick = genTickRef.current;
+    if (partial.lastOutputAt !== undefined) synced.lastOutputTick = genTickRef.current;
+    if (partial.finishedAt !== undefined) {
+      synced.finishedTick = partial.finishedAt === null ? null : genTickRef.current;
+    }
+    setGenTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...synced } : t)));
+  }, []);
+  /** 一段新产出到达：追加显示行、更新已产出与最近输出时间。 */
+  const genTaskOutput = useCallback((id: string, lines: string[], produced?: string, stage?: string) => {
+    const now = Date.now();
+    setGenNow(now);
+    setGenTasks((prev) => prev.map((t) => (t.id === id ? {
+      ...t,
+      lines: [...t.lines, ...lines].slice(-80),
+      produced: produced ?? t.produced,
+      stage: stage ?? t.stage,
+      lastOutputAt: now,
+      lastOutputTick: genTickRef.current,
+    } : t)));
+  }, []);
+  const genTaskItem = useCallback((id: string, index: number, partial: Partial<GenItem>) => {
+    const now = Date.now();
+    const synced: Partial<GenItem> = { ...partial };
+    if (partial.startedAt !== undefined) {
+      synced.startedTick = partial.startedAt === null ? null : genTickRef.current;
+    }
+    if (partial.finishedAt !== undefined) {
+      synced.finishedTick = partial.finishedAt === null ? null : genTickRef.current;
+    }
+    setGenTasks((prev) => prev.map((t) => (t.id === id ? {
+      ...t,
+      items: t.items.map((item, i) => (i === index ? { ...item, ...synced } : item)),
+      lastOutputAt: partial.status === "done" || partial.status === "error" ? now : t.lastOutputAt,
+      lastOutputTick: partial.status === "done" || partial.status === "error" ? genTickRef.current : t.lastOutputTick,
+    } : t)));
+  }, []);
+  const finishGenTask = useCallback((id: string, ok: boolean, error = "", retry: (() => void) | null = null, retryLabel = "重试") => {
+    const now = Date.now();
+    setGenTasks((prev) => prev.map((t) => (t.id === id ? {
+      ...t,
+      status: ok ? "done" as GenStatus : "error" as GenStatus,
+      stage: ok ? "生成完成" : "生成失败",
+      finishedAt: now, lastOutputAt: now,
+      finishedTick: genTickRef.current, lastOutputTick: genTickRef.current,
+      error, retry, retryLabel,
+      collapsed: ok,
+    } : t)));
+  }, []);
   const [lightbox, setLightbox] = useState<Img | null>(null);
   const [localImages, setLocalImages] = useState<Record<number, Img>>({});
   const [projectId, setProjectId] = useState<number | null>(null);
@@ -1657,6 +1811,18 @@ export function App() {
     saveTimerRef.current = setTimeout(() => void persist(), 900);
   }, [persist]);
 
+  /** 按最新项目状态算增量（分段产出逐段落到步骤里时用，避免闭包里
+   *  的旧 proj 把用户刚改/刚落的内容覆盖掉）。 */
+  const patchWith = useCallback((fn: (p: Project) => Partial<Project>) => {
+    setProj((p) => (p ? { ...p, ...fn(p) } : p));
+    setSaveState("dirty");
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => void persist(), 900);
+  }, [persist]);
+  /** AI 生成代次：长时间无输出点重试时旧段落迟到回来直接忽略，
+   *  不重复应用、不覆盖新一轮产出。 */
+  const aiAttemptRef = useRef(0);
+
   const goStep = useCallback((step: number) => {
     patch({ step: Math.min(8, Math.max(1, step)) });
     window.scrollTo({ top: 0 });
@@ -1721,6 +1887,12 @@ export function App() {
     if (ideasBusy) return;
     setIdeasBusy(true);
     setIdeasError("");
+    const direction = dirOverride ?? (inspireDir || "随机");
+    const taskId = startGenTask({
+      title: "AI帮我想灵感",
+      stage: "第1段：先联网搜当前热点",
+      items: ["联网搜索热点", "灵感卡1（情绪共鸣）", "灵感卡2（反差笑点）", "灵感卡3（悬念连载）"],
+    });
     try {
       // 灵感在第2步生成，此时第1步已选过萌宠：只带本项目已选定并
       // 命名的萌宠名字（角色资产卡），灵感就用它的名字；跳过/没选/
@@ -1728,26 +1900,135 @@ export function App() {
       const petNames = [...new Set((proj?.assets ?? [])
         .filter((a) => a.kind === "角色" && a.name.trim())
         .map((a) => a.name.trim()))].slice(0, 6);
-      const data = await api.aiInspiration({
-        direction: dirOverride ?? (inspireDir || "随机"),
+      const baseArgs = {
+        direction,
         avoid: seenIdeasRef.current.slice(-36),
         petNames,
-        formatProfile: proj?.formatProfile ?? "classic",
-        aspectRatio: proj?.aspectRatio ?? "9:16",
+        formatProfile: proj?.formatProfile ?? "classic" as const,
+        aspectRatio: proj?.aspectRatio ?? "9:16" as const,
         targetDuration: proj?.targetDuration ?? 30,
         avoidEngines: proj?.formatProfile === "solo-life" ? recentSoloEngines() : [],
-      });
-      if (data.ideas.length === 0) { setIdeasError("这次没想出灵感，再点一次试试。"); return; }
-      seenIdeasRef.current = [...seenIdeasRef.current, ...data.ideas.map((i) => i.title)];
-      setIdeas(data.ideas);
-      setIdeasMeta({ searched: data.searched, searchNote: data.searchNote, sources: data.sources });
+      };
+      // 分段（v1.9.0）：先搜索、来源立刻显示；再 3 张卡并行生成，
+      // 哪张先想好哪张先出现在第2步，不等三张全齐。
+      genTaskItem(taskId, 0, { status: "running", startedAt: Date.now() });
+      const search = await api.aiInspiration({ ...baseArgs, phase: "search" });
+      genTaskItem(taskId, 0, { status: "done", finishedAt: Date.now() });
+      setIdeas([]);
+      setIdeasMeta({ searched: search.searched, searchNote: search.searchNote, sources: search.sources });
       setPickedIdea("");
+      genTaskOutput(taskId, [
+        search.searched
+          ? `联网搜索完成，找到 ${search.sources.length} 条来源，正在按搜到的热点想 3 张灵感卡：`
+          : "联网搜索没拿到可用结果，下面按通用爆款形态想（卡片依据会如实标注）：",
+        ...search.sources.map((src) => `· 来源：${src.title}`),
+      ], search.searched ? `已搜到 ${search.sources.length} 条来源` : "搜索无可用结果，走通用形态兜底",
+        "第2段：3 张灵感卡并行生成，先想好的先显示");
+      // 每张卡预先定方向/引擎，避免并行撞车：随机方向三张分属不同
+      // 方向；单人生活档三张引擎互不重复且避开最近已用。
+      const solo = proj?.formatProfile === "solo-life";
+      const dirPool = DIRECTIONS.map((d) => d.name)
+        .filter((n) => !solo || n !== "双宠互动")
+        .sort(() => Math.random() - 0.5);
+      const assignedDirections = direction === "随机"
+        ? dirPool.slice(0, 3)
+        : [direction, direction, direction];
+      const recentEngines = solo ? recentSoloEngines().slice(0, 5) : [];
+      const enginePool = SOLO_ENGINES.map((e) => e.id)
+        .filter((id) => !recentEngines.includes(id))
+        .sort(() => Math.random() - 0.5);
+      const assignedEngines = solo
+        ? [enginePool[0] ?? "", enginePool[1] ?? "", enginePool[2] ?? ""]
+        : ["", "", ""];
+      const got: Array<Idea | null> = [null, null, null];
+      const runCard = async (cardIndex: number): Promise<void> => {
+        genTaskItem(taskId, cardIndex + 1, { status: "running", startedAt: Date.now(), finishedAt: null, error: "" });
+        let lastError: unknown = null;
+        for (let tries = 0; tries < 2; tries++) {
+          try {
+            const data = await api.aiInspiration({
+              ...baseArgs,
+              phase: "cards",
+              searchDigest: search.searchDigest,
+              searched: search.searched,
+              searchNote: search.searchNote,
+              sources: search.sources,
+              cardIndex,
+              assignedDirection: assignedDirections[cardIndex] ?? "",
+              assignedEngine: assignedEngines[cardIndex] ?? "",
+            });
+            const idea = data.ideas[0];
+            if (!idea) throw new Error("这一张没想出来");
+            got[cardIndex] = idea;
+            seenIdeasRef.current = [...seenIdeasRef.current, idea.title];
+            setIdeas(got.filter((x): x is Idea => Boolean(x)));
+            genTaskItem(taskId, cardIndex + 1, { status: "done", finishedAt: Date.now(), error: "" });
+            genTaskOutput(taskId, [
+              `灵感卡${cardIndex + 1}已想好：《${idea.title}》`,
+              `　${idea.theme}`,
+              `　钩子：${idea.hook}`,
+            ], `已想好 ${got.filter(Boolean).length}/3 张灵感卡`);
+            return;
+          } catch (e) {
+            lastError = e;
+            if (tries === 0) {
+              genTaskOutput(taskId, [`灵感卡${cardIndex + 1}这次没回来，正在自动重试这一张…`]);
+            }
+          }
+        }
+        genTaskItem(taskId, cardIndex + 1, {
+          status: "error", finishedAt: Date.now(), error: genErrorZh(lastError, "这一张灵感卡"),
+        });
+        throw lastError;
+      };
+      const runMissingCards = async (): Promise<void> => {
+        const missing = [0, 1, 2].filter((i) => !got[i]);
+        const settled = await Promise.allSettled(missing.map((i) => runCard(i)));
+        if (settled.some((x) => x.status === "rejected")) {
+          throw new Error("有灵感卡没生成出来");
+        }
+      };
+      const retryCards = async (): Promise<void> => {
+        setIdeasBusy(true);
+        setIdeasError("");
+        patchGenTask(taskId, {
+          status: "running", stage: "正在重试没想好的灵感卡", error: "",
+          finishedAt: null, collapsed: false, lastOutputAt: Date.now(),
+        });
+        try {
+          await runMissingCards();
+          finishGenTask(taskId, true);
+        } catch (e) {
+          const doneCount = got.filter(Boolean).length;
+          const msg = `${genErrorZh(e, "灵感生成")}（已想好 ${doneCount}/3 张，点重试只补没想好的）`;
+          setIdeasError(msg);
+          finishGenTask(taskId, false, msg, () => { void retryCards(); }, "重试没想好的卡");
+        } finally {
+          setIdeasBusy(false);
+        }
+      };
+      patchGenTask(taskId, { retry: () => { void retryCards(); }, retryLabel: "重试没想好的卡" });
+      try {
+        await runMissingCards();
+        finishGenTask(taskId, got.some(Boolean),
+          got.some(Boolean) ? "" : "这次没想出灵感，点重试再试一次。",
+          got.some(Boolean) ? null : () => { void retryCards(); });
+      } catch (e) {
+        const doneCount = got.filter(Boolean).length;
+        const msg = `${genErrorZh(e, "灵感生成")}（已想好 ${doneCount}/3 张，点重试只补没想好的）`;
+        setIdeasError(msg);
+        finishGenTask(taskId, false, msg, () => { void retryCards(); }, "重试没想好的卡");
+      }
     } catch (e) {
-      setIdeasError(e instanceof Error ? e.message : "AI 灵感生成失败，再试一次。");
+      const msg = genErrorZh(e, "灵感生成");
+      setIdeasError(msg);
+      finishGenTask(taskId, false, msg, () => { void generateIdeas(direction); }, "重新生成灵感");
     } finally {
       setIdeasBusy(false);
     }
-  }, [ideasBusy, inspireDir, proj, recentSoloEngines]);
+  }, [ideasBusy, inspireDir, proj, recentSoloEngines,
+    startGenTask, patchGenTask, genTaskOutput, genTaskItem, finishGenTask]);
+
 
   const startNew = useCallback(async () => {
     // 入口顺序：首页点新建直接进第1步选萌宠，主题和灵感在第2步。
@@ -1831,6 +2112,8 @@ export function App() {
   const aiGenerate = useCallback(async (kind: AiKind, brief: string, opts?: { preview?: boolean; regenerate?: boolean }) => {
     if (!proj || aiBusy) return;
     setAiBusy(kind);
+    const attempt = ++aiAttemptRef.current;
+    const alive = () => aiAttemptRef.current === attempt;
     try {
       // 单人生活档引擎定版（v1.6.1）：锁定/已选且非重新生成→用当前；
       // 随机组合或重新生成未锁定→生成前抽一个不同引擎（避开当前与最近
@@ -1855,139 +2138,461 @@ export function App() {
           };
         }
       }
-      const data: AiResult = await api.aiStage({
-        kind, template: isDialogueProfile(proj) ? profileLabelOf(proj) : "抖音萌宠短视频", brief, context: aiContext(kind),
+      const baseContext = aiContext(kind);
+      const callPart = (
+        part?: { index: number; count: number; from?: number; to?: number },
+        extraContext = "",
+      ): Promise<AiResult> => api.aiStage({
+        kind, template: isDialogueProfile(proj) ? profileLabelOf(proj) : "抖音萌宠短视频", brief,
+        context: extraContext ? `${baseContext}\n${extraContext}`.slice(0, 14000) : baseContext,
         formatProfile: proj.formatProfile, aspectRatio: proj.aspectRatio, targetDuration: proj.targetDuration,
         soloEnginePrimary: effectiveEngine?.primary ?? (isSoloLifeProfile(proj) ? proj.soloEngine.primary : ""),
         soloEngineSecondary: effectiveEngine?.secondary ?? (isSoloLifeProfile(proj) ? proj.soloEngine.secondary : ""),
         soloEngineLocked: isSoloLifeProfile(proj) ? proj.soloEngine.locked : false,
         soloRegenerate: Boolean(opts?.regenerate),
         avoidEngines: isSoloLifeProfile(proj) ? recentSoloEngines() : [],
+        part,
       });
-      const finalEngine = effectiveEngine ?? (isSoloLifeProfile(proj) && soloEngineOf(data.soloPrimaryEngine)
-        ? { primary: data.soloPrimaryEngine, secondary: soloEngineOf(data.soloSecondaryEngine) && data.soloSecondaryEngine !== data.soloPrimaryEngine ? data.soloSecondaryEngine : "" }
-        : null);
-      if (kind === "topic") {
-        if (data.options.length === 0) { showToast("这次没生成出选题方向，再试一次"); return; }
-        setAiOptions(data.options.map((o) => ({ ...o, soloEngine: o.soloEngine ?? "", soloEngineSecondary: o.soloEngineSecondary ?? "" })));
-        setAiOptionsFor(proj.idea.trim());
-      } else if (kind === "script") {
-        if (!data.script.trim()) { showToast("这次没生成出故事，再试一次"); return; }
-        const dialogueLines = (data.dialogueLines ?? []).map((d) => mkDialogueLine({
-          speaker: d.speaker, line: d.line,
-          channel: (["画内", "画外", "电话", "系统提示"].includes(d.channel) ? d.channel : "画内") as DialogueLine["channel"],
-          seconds: Math.min(15, Math.max(1, Math.round(d.seconds) || 3)),
-          lipSync: d.lipSync, reaction: d.reaction,
-        }));
-        const setupPayoffs = (data.setupPayoffs ?? []).map((x) => mkSetupPayoff(x));
-        if (opts?.preview) {
-          // 重新生成先预览，用户确认才应用，不覆盖已改内容；抽定/选定
-          // 的新引擎也随预览一起，确认应用才落项目。
-          setScriptPreview({ script: data.script.trim(), dialogueLines, setupPayoffs,
-            soloEngine: finalEngine ? { ...finalEngine, locked: proj.soloEngine.locked } : proj.soloEngine });
-          showToast(isDialogueProfile(proj) ? `新故事+对白表${dialogueLines.length}句+${isSoloLifeProfile(proj) ? "道具账本" : "伏笔"}${setupPayoffs.length}条已生成，先预览再决定` : "新故事已生成，先预览再决定用不用");
-        } else {
-          patch({
-            script: data.script.trim(), scenes: [],
-            ...(isDialogueProfile(proj) ? { dialogueLines, setupPayoffs } : {}),
-            ...(finalEngine ? { soloEngine: { ...finalEngine, locked: proj.soloEngine.locked } } : {}),
-          });
-          showToast(isDialogueProfile(proj) ? `故事、对白表（${dialogueLines.length}句）和${isSoloLifeProfile(proj) ? "道具账本" : "伏笔账本"}（${setupPayoffs.length}条）已写好，可直接改` : "故事已写好，可直接改");
-        }
-      } else if (kind === "storyboard") {
-        if (data.shots.length === 0) { showToast("这次没拆出分镜，再试一次"); return; }
-        let flagged = 0;
-        const shots = data.shots.map((s, i) => {
-          const old = proj.shots[i];
-          const oldDone = old ? shotKeyframeDone(old) : false;
-          const keep = oldDone && old?.action === s.action;
-          if (oldDone && !keep) flagged++;
-          return mkShot({
-            // 经典档长镜下限5秒；职业/单人生活档允许2–4秒反应/插入镜（下限2秒）。
-            duration: Math.min(30, Math.max(isDialogueProfile(proj) ? 2 : 5, Math.round(s.duration) || 5)),
-            shotSize: s.shotSize, camera: s.camera ?? "", expression: s.expression ?? "", action: s.action, freezeMoment: s.freezeMoment ?? "", scene: s.scene, continuity: s.continuity,
-            subtitle: s.subtitle, sound: s.meow,
-            shotType: s.shotType ?? "", speaker: s.speaker ?? "",
-            dialogueChannel: s.dialogueChannel ?? "", continuityState: s.continuityState ?? "",
-            keyframeImageId: old?.keyframeImageId ?? null,
-            keyframeDone: oldDone,
-            candidates: old?.candidates ?? [],
-            needsConfirm: Boolean(oldDone && !keep),
-          });
+
+      /* 分段调度（v1.9.0 实时输出）：底层没有逐字流式，就把生成拆成
+       * 小段并行/顺序调用，哪段先回来面板立刻显示哪段、能落步骤的
+       * 立刻落（选题卡/资产卡/运镜/神态/发布字段）。某段失败自动
+       * 重试一次；还失败就面板中文报错，点重试只补没回来的段，
+       * 已产出的不重跑、不丢失。 */
+      interface PartJob {
+        label: string;
+        run: (prev: Array<AiResult | null>) => Promise<AiResult>;
+        onDone: (data: AiResult) => string[];
+      }
+      const runSegmented = async (plan: {
+        title: string;
+        stage: string;
+        jobs: PartJob[];
+        sequential?: boolean;
+        producedOf: (results: Array<AiResult | null>) => string;
+        finalize: (results: AiResult[]) => boolean;
+      }): Promise<void> => {
+        const taskId = startGenTask({
+          title: plan.title, stage: plan.stage,
+          items: plan.jobs.map((j) => j.label),
         });
-        // 分镜直接按剧本拆（v1.8.0 起无成片想象步）：记下拆分依据签名，
-        // 之后改剧本/对白表/账本/资产名，界面提示分镜待重拆。
-        patch({ shots, shotsScriptSig: storyboardBasisSig(proj), shotsDramaSig: dramaSigOf(proj) });
-        const totalSec = shots.reduce((sum, x) => sum + x.duration, 0);
-        showToast(flagged > 0
-          ? `已按剧本拆分镜（${shots.length}镜·约${totalSec}秒），${flagged} 镜动作变了、已保存的分镜图待确认`
-          : `已按剧本拆分镜，共 ${shots.length} 镜·约 ${totalSec} 秒`);
-      } else if (kind === "camera") {
-        if (data.shots.length !== proj.shots.length) {
-          showToast(`AI 返回 ${data.shots.length} 镜、现有 ${proj.shots.length} 镜，对不上就没应用，再试一次`);
-          return;
-        }
-        patch({ shots: proj.shots.map((s, i) => ({ ...s, shotSize: data.shots[i]?.shotSize || s.shotSize, camera: data.shots[i]?.camera || s.camera })) });
-        showToast(`运镜已按每镜动作重写（${proj.shots.length}镜），分镜步可逐镜改`);
-      } else if (kind === "expression") {
-        if (data.shots.length !== proj.shots.length) {
-          showToast(`AI 返回 ${data.shots.length} 镜、现有 ${proj.shots.length} 镜，对不上就没应用，再试一次`);
-          return;
-        }
-        const filled = data.shots.filter((s) => s.expression?.trim()).length;
-        const frozen = data.shots.filter((s) => s.freezeMoment?.trim()).length;
-        if (filled === 0 && frozen === 0) { showToast("这次没补出神态和定格瞬间，再试一次"); return; }
-        patch({ shots: proj.shots.map((s, i) => ({
-          ...s,
-          expression: data.shots[i]?.expression?.trim() || s.expression,
-          freezeMoment: data.shots[i]?.freezeMoment?.trim() || s.freezeMoment,
-          // 表演重要的镜顺带调整景别（服务端按神态与剧情改 shotSize）。
-          shotSize: data.shots[i]?.shotSize || s.shotSize,
-        })) });
-        showToast(`神态+定格瞬间已补好（神态${filled}镜、定格${frozen}镜），分镜步可逐镜改`);
+        const results: Array<AiResult | null> = plan.jobs.map(() => null);
+        const runMissing = async (): Promise<boolean> => {
+          const missing = plan.jobs.map((_, i) => i).filter((i) => !results[i]);
+          const runOne = async (i: number): Promise<void> => {
+            const job = plan.jobs[i]!;
+            genTaskItem(taskId, i, { status: "running", startedAt: Date.now(), finishedAt: null, error: "" });
+            let lastError: unknown = null;
+            for (let tries = 0; tries < 2; tries++) {
+              try {
+                const data = await job.run(results);
+                if (!alive()) return;
+                results[i] = data;
+                const lines = job.onDone(data);
+                genTaskItem(taskId, i, { status: "done", finishedAt: Date.now(), error: "" });
+                const doneCount = results.filter(Boolean).length;
+                genTaskOutput(taskId, lines, plan.producedOf(results),
+                  doneCount < plan.jobs.length
+                    ? `已完成 ${doneCount}/${plan.jobs.length} 段，其余还在生成`
+                    : "全部段落已返回，正在收尾");
+                return;
+              } catch (e) {
+                lastError = e;
+                if (!alive()) return;
+                if (tries === 0) {
+                  genTaskOutput(taskId, [`「${job.label}」这次没回来（${genErrorZh(e, "这一段")}），正在自动重试这一段…`]);
+                }
+              }
+            }
+            genTaskItem(taskId, i, {
+              status: "error", finishedAt: Date.now(),
+              error: genErrorZh(lastError, "这一段"),
+            });
+            throw lastError;
+          };
+          if (plan.sequential) {
+            for (const i of missing) await runOne(i);
+          } else {
+            const settled = await Promise.allSettled(missing.map((i) => runOne(i)));
+            if (settled.some((x) => x.status === "rejected")) {
+              throw new Error("有段落没生成出来");
+            }
+          }
+          return results.every(Boolean);
+        };
+        const attemptRun = async (): Promise<void> => {
+          try {
+            const complete = await runMissing();
+            if (!alive()) return;
+            if (!complete) return;
+            const ok = plan.finalize(results as AiResult[]);
+            finishGenTask(taskId, ok,
+              ok ? "" : "这次生成的内容是空的，没法用。点重试再生成一次。",
+              ok ? null : () => { void retryRun(); });
+          } catch (e) {
+            if (!alive()) return;
+            const doneCount = results.filter(Boolean).length;
+            finishGenTask(taskId, false,
+              `${genErrorZh(e, plan.title)}（已完成 ${doneCount}/${plan.jobs.length} 段，点重试只补没回来的段）`,
+              () => { void retryRun(); }, "重试没回来的段");
+          } finally {
+            if (alive()) setAiBusy(null);
+          }
+        };
+        const retryRun = async (): Promise<void> => {
+          // 长时间无输出时重试会顶掉旧一轮：旧段落迟到回来被代次拦下。
+          aiAttemptRef.current++;
+          const myAttempt = aiAttemptRef.current;
+          setAiBusy(kind);
+          patchGenTask(taskId, {
+            status: "running", stage: "正在重试没回来的段", error: "",
+            finishedAt: null, collapsed: false, lastOutputAt: Date.now(),
+          });
+          try {
+            const complete = await runMissing();
+            if (aiAttemptRef.current !== myAttempt || !complete) return;
+            const ok = plan.finalize(results as AiResult[]);
+            finishGenTask(taskId, ok,
+              ok ? "" : "这次生成的内容是空的，没法用。点重试再生成一次。",
+              ok ? null : () => { void retryRun(); });
+          } catch (e) {
+            if (aiAttemptRef.current !== myAttempt) return;
+            const doneCount = results.filter(Boolean).length;
+            finishGenTask(taskId, false,
+              `${genErrorZh(e, plan.title)}（已完成 ${doneCount}/${plan.jobs.length} 段，点重试只补没回来的段）`,
+              () => { void retryRun(); }, "重试没回来的段");
+          } finally {
+            if (aiAttemptRef.current === myAttempt) setAiBusy(null);
+          }
+        };
+        // 长时间无输出时面板的重试按钮走同一条路（顶掉旧一轮）。
+        patchGenTask(taskId, { retry: () => { void retryRun(); }, retryLabel: "重试没回来的段" });
+        await attemptRun();
+      };
+
+      const finalEngineOf = (data: AiResult) => effectiveEngine
+        ?? (isSoloLifeProfile(proj) && soloEngineOf(data.soloPrimaryEngine)
+          ? { primary: data.soloPrimaryEngine, secondary: soloEngineOf(data.soloSecondaryEngine) && data.soloSecondaryEngine !== data.soloPrimaryEngine ? data.soloSecondaryEngine : "" }
+          : null);
+
+      if (kind === "topic") {
+        let firstArrival = true;
+        await runSegmented({
+          title: "AI想象选题角度",
+          stage: "两批角度并行想，先想好的先显示",
+          jobs: [0, 1].map((index) => ({
+            label: index === 0 ? "第1批角度（情绪共鸣/身份反差）" : "第2批角度（笑点/悬念/连载）",
+            run: () => callPart({ index, count: 2 }),
+            onDone: (data: AiResult) => {
+              const options = data.options.map((o) => ({ ...o, soloEngine: o.soloEngine ?? "", soloEngineSecondary: o.soloEngineSecondary ?? "" }));
+              if (options.length > 0) {
+                if (firstArrival) {
+                  firstArrival = false;
+                  setAiOptions(options);
+                } else {
+                  setAiOptions((prev) => {
+                    const merged = [...(prev ?? []), ...options];
+                    // 两批并行，单人生活档引擎可能撞：后到的改派未用引擎。
+                    if (isSoloLifeProfile(proj)) {
+                      const used = new Set<string>();
+                      for (const o of merged) {
+                        if (!soloEngineOf(o.soloEngine) || used.has(o.soloEngine)) {
+                          const fresh = SOLO_ENGINES.find((e) => !used.has(e.id));
+                          o.soloEngine = fresh ? fresh.id : "";
+                        }
+                        if (o.soloEngine) used.add(o.soloEngine);
+                        if (o.soloEngineSecondary === o.soloEngine) o.soloEngineSecondary = "";
+                      }
+                    }
+                    return merged;
+                  });
+                }
+                setAiOptionsFor(proj.idea.trim());
+              }
+              return options.map((o) => `选题：${o.topic}\n　钩子：${o.hook}\n　梗概：${o.script}`);
+            },
+          })),
+          producedOf: (results) => `${results.reduce((n, r) => n + (r?.options.length ?? 0), 0)} 个选题角度`,
+          finalize: (results) => {
+            const total = results.reduce((n, r) => n + r.options.length, 0);
+            if (total === 0) return false;
+            showToast(`已想出 ${total} 个选题角度，选一张定选题`);
+            return true;
+          },
+        });
+      } else if (kind === "script") {
+        const dialogue = isDialogueProfile(proj);
+        await runSegmented({
+          title: dialogue ? "AI写剧本+对白表" : "AI写剧本",
+          stage: dialogue ? "先写故事，写好立刻显示，再补对白表" : "分前后两段写，前半段先显示",
+          sequential: true,
+          jobs: [
+            {
+              label: dialogue ? "第1段：故事" : "第1段：故事前半段",
+              run: () => callPart({ index: 0, count: 2 }),
+              onDone: (data: AiResult) => [
+                dialogue ? "故事已写好：" : "前半段已写好：",
+                data.script.trim(),
+              ],
+            },
+            {
+              label: dialogue ? `第2段：对白表+${isSoloLifeProfile(proj) ? "道具账本" : "伏笔账本"}` : "第2段：故事后半段",
+              run: (prev) => callPart({ index: 1, count: 2 },
+                dialogue
+                  ? `已写好的剧本（第1段产出，对白表照这个故事填）：${prev[0]?.script.trim() ?? ""}`
+                  : `已写好的前半段（续写后半段，不要重复）：${prev[0]?.script.trim() ?? ""}`),
+              onDone: (data: AiResult) => dialogue
+                ? [
+                    `对白表 ${data.dialogueLines.length} 句：`,
+                    ...data.dialogueLines.map((d, i) => `${i + 1}. ${d.speaker || "（未填说话人）"}（${d.channel}）：「${d.line}」`),
+                    `${isSoloLifeProfile(proj) ? "道具账本" : "伏笔与回收"} ${data.setupPayoffs.length} 条：`,
+                    ...data.setupPayoffs.map((x, i) => `${i + 1}. 埋：${x.setup} → 收：${x.payoff}`),
+                  ]
+                : ["后半段已写好：", data.script.trim()],
+            },
+          ],
+          producedOf: (results) => {
+            const chars = (results[0]?.script.trim().length ?? 0)
+              + (dialogue ? 0 : results[1]?.script.trim().length ?? 0);
+            const lines = results[1]?.dialogueLines.length ?? 0;
+            return dialogue
+              ? `故事 ${chars} 字${lines ? ` · 对白 ${lines} 句` : ""}`
+              : `故事 ${chars} 字`;
+          },
+          finalize: (results) => {
+            const [first, second] = results as [AiResult, AiResult];
+            const script = (dialogue ? first.script : `${first.script.trim()}${second.script.trim()}`).trim();
+            if (!script) return false;
+            const finalEngine = finalEngineOf(first);
+            const dialogueLines = (second.dialogueLines ?? []).map((d) => mkDialogueLine({
+              speaker: d.speaker, line: d.line,
+              channel: (["画内", "画外", "电话", "系统提示"].includes(d.channel) ? d.channel : "画内") as DialogueLine["channel"],
+              seconds: Math.min(15, Math.max(1, Math.round(d.seconds) || 3)),
+              lipSync: d.lipSync, reaction: d.reaction,
+            }));
+            const setupPayoffs = (second.setupPayoffs ?? []).map((x) => mkSetupPayoff(x));
+            if (opts?.preview) {
+              // 重新生成先预览，用户确认才应用，不覆盖已改内容；抽定/选定
+              // 的新引擎也随预览一起，确认应用才落项目。
+              setScriptPreview({ script, dialogueLines, setupPayoffs,
+                soloEngine: finalEngine ? { ...finalEngine, locked: proj.soloEngine.locked } : proj.soloEngine });
+              showToast(dialogue ? `新故事+对白表${dialogueLines.length}句+${isSoloLifeProfile(proj) ? "道具账本" : "伏笔"}${setupPayoffs.length}条已生成，先预览再决定` : "新故事已生成，先预览再决定用不用");
+            } else {
+              patch({
+                script, scenes: [],
+                ...(dialogue ? { dialogueLines, setupPayoffs } : {}),
+                ...(finalEngine ? { soloEngine: { ...finalEngine, locked: proj.soloEngine.locked } } : {}),
+              });
+              showToast(dialogue ? `故事、对白表（${dialogueLines.length}句）和${isSoloLifeProfile(proj) ? "道具账本" : "伏笔账本"}（${setupPayoffs.length}条）已写好，可直接改` : "故事已写好，可直接改");
+            }
+            return true;
+          },
+        });
+      } else if (kind === "storyboard") {
+        const target = proj.targetDuration || 30;
+        const segments = target >= 60 ? Math.min(4, Math.ceil(target / 30)) : 2;
+        await runSegmented({
+          title: "AI拆分镜",
+          stage: `分 ${segments} 段并行拆，哪段先拆好先显示哪段`,
+          jobs: Array.from({ length: segments }, (_, index) => {
+            const a = Math.round((target * index) / segments);
+            const b = Math.round((target * (index + 1)) / segments);
+            return {
+              label: `第${index + 1}段分镜（约${a}–${b}秒）`,
+              run: () => callPart({ index, count: segments }),
+              onDone: (data: AiResult) => [
+                `第${index + 1}段（约${a}–${b}秒）已拆出 ${data.shots.length} 镜：`,
+                ...data.shots.map((sh, i) => `· 本段镜${i + 1}（${Math.round(sh.duration) || 5}秒）${sh.action}${sh.shotSize ? `（${sh.shotSize}）` : ""}`),
+              ],
+            };
+          }),
+          producedOf: (results) => {
+            const shots = results.flatMap((r) => r?.shots ?? []);
+            const doneSegs = results.filter(Boolean).length;
+            return `已完成 ${doneSegs}/${segments} 段 · 已拆出 ${shots.length} 镜 · 约 ${shots.reduce((n, sh) => n + (Math.round(sh.duration) || 0), 0)} 秒`;
+          },
+          finalize: (results) => {
+            const dataShots = results.flatMap((r) => r.shots);
+            if (dataShots.length === 0) return false;
+            let flagged = 0;
+            const shots = dataShots.map((sh, i) => {
+              const old = proj.shots[i];
+              const oldDone = old ? shotKeyframeDone(old) : false;
+              const keep = oldDone && old?.action === sh.action;
+              if (oldDone && !keep) flagged++;
+              return mkShot({
+                // 经典档长镜下限5秒；职业/单人生活档允许2–4秒反应/插入镜（下限2秒）。
+                duration: Math.min(30, Math.max(isDialogueProfile(proj) ? 2 : 5, Math.round(sh.duration) || 5)),
+                shotSize: sh.shotSize, camera: sh.camera ?? "", expression: sh.expression ?? "", action: sh.action, freezeMoment: sh.freezeMoment ?? "", scene: sh.scene, continuity: sh.continuity,
+                subtitle: sh.subtitle, sound: sh.meow,
+                shotType: sh.shotType ?? "", speaker: sh.speaker ?? "",
+                dialogueChannel: sh.dialogueChannel ?? "", continuityState: sh.continuityState ?? "",
+                keyframeImageId: old?.keyframeImageId ?? null,
+                keyframeDone: oldDone,
+                candidates: old?.candidates ?? [],
+                needsConfirm: Boolean(oldDone && !keep),
+              });
+            });
+            // 分镜直接按剧本拆（v1.8.0 起无成片想象步）：记下拆分依据签名，
+            // 之后改剧本/对白表/账本/资产名，界面提示分镜待重拆。
+            patch({ shots, shotsScriptSig: storyboardBasisSig(proj), shotsDramaSig: dramaSigOf(proj) });
+            const totalSec = shots.reduce((sum, x) => sum + x.duration, 0);
+            showToast(flagged > 0
+              ? `已按剧本拆分镜（${shots.length}镜·约${totalSec}秒），${flagged} 镜动作变了、已保存的分镜图待确认`
+              : `已按剧本拆分镜，共 ${shots.length} 镜·约 ${totalSec} 秒`);
+            return true;
+          },
+        });
+      } else if (kind === "camera" || kind === "expression") {
+        const total = proj.shots.length;
+        const batchSize = 6;
+        const batches = Math.max(1, Math.ceil(total / batchSize));
+        await runSegmented({
+          title: kind === "camera" ? "AI重写运镜" : "AI补神态+定格",
+          stage: `分 ${batches} 批并行（每批最多 ${batchSize} 镜），哪批先好先落到分镜表`,
+          jobs: Array.from({ length: batches }, (_, index) => {
+            const from = index * batchSize + 1;
+            const to = Math.min(total, (index + 1) * batchSize);
+            return {
+              label: `第${from}–${to}镜`,
+              run: async () => {
+                const data = await callPart({ index, count: batches, from, to });
+                if (data.shots.length !== to - from + 1) {
+                  throw new Error(`AI 返回 ${data.shots.length} 镜、这一批应是 ${to - from + 1} 镜，对不上`);
+                }
+                return data;
+              },
+              onDone: (data: AiResult) => {
+                patchWith((p) => ({
+                  shots: p.shots.map((sh, i) => {
+                    if (i < from - 1 || i > to - 1) return sh;
+                    const got = data.shots[i - (from - 1)];
+                    if (!got) return sh;
+                    return kind === "camera"
+                      ? { ...sh, shotSize: got.shotSize || sh.shotSize, camera: got.camera || sh.camera }
+                      : {
+                          ...sh,
+                          expression: got.expression?.trim() || sh.expression,
+                          freezeMoment: got.freezeMoment?.trim() || sh.freezeMoment,
+                          shotSize: got.shotSize || sh.shotSize,
+                        };
+                  }),
+                }));
+                return data.shots.map((got, i) => kind === "camera"
+                  ? `镜${from + i} 运镜：${got.shotSize}，${got.camera}`
+                  : `镜${from + i} 神态：${got.expression}｜定格：${got.freezeMoment}`);
+              },
+            };
+          }),
+          producedOf: (results) => `已更新 ${results.reduce((n, r) => n + (r?.shots.length ?? 0), 0)}/${total} 镜`,
+          finalize: (results) => {
+            const all = results.flatMap((r) => r.shots);
+            if (kind === "expression"
+              && !all.some((sh) => sh.expression?.trim() || sh.freezeMoment?.trim())) return false;
+            showToast(kind === "camera"
+              ? `运镜已按每镜动作重写（${total}镜），分镜步可逐镜改`
+              : `神态+定格瞬间已补好（${total}镜），分镜步可逐镜改`);
+            return true;
+          },
+        });
       } else if (kind === "extract") {
-        // 自动建卡：只补还没有的（同类同名/名称互含视为已有），已有资产卡和锁定图不动。
-        const norm = (t: string) => t.replace(/[\s·・、,，:：/／()（）]/g, "");
-        // 只分析名词实体（v1.8.0）：方位词组/动作/情绪/天气/氛围等非名词
-        // 在建卡前确定性过滤掉（海边→海滩等可独立成景的先规范化）；
-        // 手动建的卡与已有卡不受影响。
-        const nounEntities = filterAssetNounEntities(data.entities
-          .filter((e) => (e.category === "角色" || e.category === "场景" || e.category === "道具") && e.name.trim()));
-        const extracted = nounEntities
-          .filter((e) => !proj.assets.some((a) => a.kind === e.category
-            && (norm(a.name) === norm(e.name) || norm(a.name).includes(norm(e.name)) || norm(e.name).includes(norm(a.name)))));
-        // 第1步已选的萌宠本身就是角色资产卡（已带锁定三视图）：提取到的
-        // 角色数不超过已有角色卡数时，不再新增角色卡——AI 换个叫法提取
-        // 的也是这几只萌宠，不能另建一张让用户重新生成。真多出新角色
-        // （提取数 > 已有数）才补多出的那几张。
-        const existingRoleCount = proj.assets.filter((a) => a.kind === "角色").length;
-        const extractedRoleCount = nounEntities.filter((e) => e.category === "角色").length;
-        let roleBudget = Math.max(0, extractedRoleCount - existingRoleCount);
-        // 对白短剧档：穿戴版角色三视图是独立身份资产，已有裸三视图也允许补一张穿戴版卡。
-        const hasWornRole = proj.assets.some((a) => a.kind === "角色" && /穿戴|职业装/.test(a.name));
-        const fresh = extracted
-          .filter((e) => e.category !== "角色"
-            || (isDramaProfile(proj) && !hasWornRole && /穿戴|职业装/.test(e.name))
-            || (roleBudget > 0 ? (roleBudget--, true) : false))
-          .map((e) => mkAsset({ kind: e.category as Asset["kind"], name: e.name.trim(), lockNote: (e.lockNote ?? "").trim() }));
-        patch({ assets: [...proj.assets, ...fresh], extractSig: assetBasisSig(proj) });
-        showToast(fresh.length > 0
-          ? `AI 已依据剧本分析名词实体，新增 ${fresh.length} 张资产卡`
-          : "AI 已依据剧本分析名词实体，资产卡已齐，没有要补的");
+        let freshTotal = 0;
+        const categories = ["角色", "场景", "道具"] as const;
+        await runSegmented({
+          title: "AI分析资产",
+          stage: "角色/场景/道具三类并行分析，哪类先好先建卡",
+          jobs: categories.map((cat, index) => ({
+            label: `${cat}类资产`,
+            run: () => callPart({ index, count: 3 }),
+            onDone: (data: AiResult) => {
+              // 只分析名词实体（v1.8.0）：方位词组/动作/情绪/天气/氛围等非名词
+              // 在建卡前确定性过滤掉（海边→海滩等可独立成景的先规范化）；
+              // 手动建的卡与已有卡不受影响。只补还没有的，已有卡和锁定图不动。
+              const norm = (t: string) => t.replace(/[\s·・、,，:：/／()（）]/g, "");
+              const nounEntities = filterAssetNounEntities(data.entities
+                .filter((e) => e.category === cat && e.name.trim()));
+              let added: string[] = [];
+              patchWith((p) => {
+                const extracted = nounEntities
+                  .filter((e) => !p.assets.some((a) => a.kind === e.category
+                    && (norm(a.name) === norm(e.name) || norm(a.name).includes(norm(e.name)) || norm(e.name).includes(norm(a.name)))));
+                // 第1步已选的萌宠本身就是角色资产卡（已带锁定三视图）：提取到的
+                // 角色数不超过已有角色卡数时，不再新增角色卡——AI 换个叫法提取
+                // 的也是这几只萌宠，不能另建一张让用户重新生成。真多出新角色
+                // （提取数 > 已有数）才补多出的那几张。
+                const existingRoleCount = p.assets.filter((a) => a.kind === "角色").length;
+                const extractedRoleCount = nounEntities.filter((e) => e.category === "角色").length;
+                let roleBudget = Math.max(0, extractedRoleCount - existingRoleCount);
+                // 对白短剧档：穿戴版角色三视图是独立身份资产，已有裸三视图也允许补一张穿戴版卡。
+                const hasWornRole = p.assets.some((a) => a.kind === "角色" && /穿戴|职业装/.test(a.name));
+                const fresh = extracted
+                  .filter((e) => e.category !== "角色"
+                    || (isDramaProfile(p) && !hasWornRole && /穿戴|职业装/.test(e.name))
+                    || (roleBudget > 0 ? (roleBudget--, true) : false))
+                  .map((e) => mkAsset({ kind: e.category as Asset["kind"], name: e.name.trim(), lockNote: (e.lockNote ?? "").trim() }));
+                added = fresh.map((a) => a.name);
+                freshTotal += fresh.length;
+                return { assets: [...p.assets, ...fresh] };
+              });
+              return [
+                `${cat}类分析完：识别到 ${nounEntities.length} 项${added.length > 0 ? `，新建卡 ${added.length} 张` : "，都已有卡不用补"}`,
+                ...nounEntities.map((e) => `· [${e.category}] ${e.name}${added.includes(e.name.trim()) ? "（新建卡）" : ""}`),
+              ];
+            },
+          })),
+          producedOf: (results) => `已完成 ${results.filter(Boolean).length}/3 类 · 新建资产卡 ${freshTotal} 张`,
+          finalize: () => {
+            patchWith((p) => ({ extractSig: assetBasisSig(p) }));
+            showToast(freshTotal > 0
+              ? `AI 已依据剧本分析名词实体，新增 ${freshTotal} 张资产卡`
+              : "AI 已依据剧本分析名词实体，资产卡已齐，没有要补的");
+            return true;
+          },
+        });
       } else if (kind === "publish") {
-        patch({ publish: { title: data.title, body: data.body, tags: data.tags, pinned: data.pinned, coverText: data.coverText, aiLabel: proj.publish.aiLabel } });
-        if (data.title.trim()) setProjectTitle(data.title.trim().slice(0, 60));
-        showToast("发布包已生成，可直接改");
+        await runSegmented({
+          title: "AI生成发布包",
+          stage: "标题封面与正文标签两段并行，哪段先好先填",
+          jobs: [
+            {
+              label: "第1段：标题/封面大字/置顶评论",
+              run: () => callPart({ index: 0, count: 2 }),
+              onDone: (data: AiResult) => {
+                patchWith((p) => ({
+                  publish: { ...p.publish, title: data.title, pinned: data.pinned, coverText: data.coverText },
+                }));
+                if (data.title.trim()) setProjectTitle(data.title.trim().slice(0, 60));
+                return [`标题：${data.title}`, `封面大字：${data.coverText}`, `置顶评论：${data.pinned}`];
+              },
+            },
+            {
+              label: "第2段：正文/标签",
+              run: () => callPart({ index: 1, count: 2 }),
+              onDone: (data: AiResult) => {
+                patchWith((p) => ({
+                  publish: { ...p.publish, body: data.body, tags: data.tags },
+                }));
+                return [`正文：${data.body}`, `标签：${data.tags}`];
+              },
+            },
+          ],
+          producedOf: (results) => `已完成 ${results.filter(Boolean).length}/2 段`,
+          finalize: (results) => {
+            if (!results[0]?.title.trim() && !results[1]?.body.trim()) return false;
+            showToast("发布包已生成，可直接改");
+            return true;
+          },
+        });
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      showToast(/timed out|timeout|could not confirm/i.test(msg)
-        ? "这次生成超时了，结果没回来。再点一次重试，已有内容不会丢"
-        : msg || "AI 生成失败，再试一次");
-    } finally {
-      setAiBusy(null);
+      if (alive()) {
+        showToast(genErrorZh(e, "这次生成"));
+        setAiBusy(null);
+      }
     }
-  }, [proj, aiBusy, aiContext, patch, showToast, recentSoloEngines]);
+  }, [proj, aiBusy, aiContext, patch, patchWith, showToast, recentSoloEngines,
+    startGenTask, patchGenTask, genTaskOutput, genTaskItem, finishGenTask]);
+
 
   /* quick flow: entering a step with inputs ready, AI drafts it first.
    * 第2步例外：主题是用户自己打的，打字绝不自动触发生成——选题方向
@@ -2032,6 +2637,12 @@ export function App() {
     reuseCheckedRef.current.add(sig);
     let cancelled = false;
     setReuseChecking(true);
+    const taskId = startGenTask({
+      title: "AI检查可复用资产",
+      stage: `正在比对 ${needed.length} 项待定资产与宇宙库 ${universeAssets.length} 件锁定资产`,
+      items: ["语义匹配"],
+    });
+    genTaskItem(taskId, 0, { status: "running", startedAt: Date.now() });
     void (async () => {
       try {
         const { matches } = await api.matchReusableAssets({
@@ -2049,6 +2660,12 @@ export function App() {
             key: u.key, kind: u.kind, name: u.name, projectTitle: u.projectTitle,
           })),
         });
+        genTaskItem(taskId, 0, { status: "done", finishedAt: Date.now() });
+        genTaskOutput(taskId, matches.length > 0
+          ? [`找到 ${matches.length} 个可复用候选，已提示在对应资产卡上（选「复用这个」确认才复制，不会自动套用）`]
+          : ["没有找到可复用的旧资产，这些资产生成新的或自己上传即可"],
+          `可复用候选 ${matches.length} 个`);
+        finishGenTask(taskId, true);
         if (cancelled || matches.length === 0) return;
         setAiReuseMatches((prev) => {
           const next = { ...prev };
@@ -2058,14 +2675,19 @@ export function App() {
           }
           return next;
         });
-      } catch {
+      } catch (e) {
         // AI 匹配失败不挡流程：本地同名/近义匹配照样提示，宇宙库也能手动挑。
+        const error = genErrorZh(e, "可复用资产检查");
+        genTaskItem(taskId, 0, { status: "error", finishedAt: Date.now(), error });
+        genTaskOutput(taskId, [`${error}不挡流程：本地同名匹配照样提示，也可以点资产卡上的「从宇宙库选」手动挑。`]);
+        finishGenTask(taskId, false, `${error}不挡流程，本地匹配与手动选图照常可用。`, null);
+        patchGenTask(taskId, { stage: "检查失败，不挡流程" });
       } finally {
         if (!cancelled) setReuseChecking(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [proj, view, projectId, universeAssets]);
+  }, [proj, view, projectId, universeAssets, startGenTask, patchGenTask, genTaskOutput, genTaskItem, finishGenTask]);
 
   /* ---------- image generation ---------- */
   useEffect(() => {
@@ -2111,7 +2733,10 @@ export function App() {
   /** Generate 2 asset candidates (no auto-compare; user picks).
    *  Different keys may generate in parallel (batch); same key never twice.
    *  Keyframes and the cover are NOT generated here — they go through the
-   *  side-chat handoff so the locked asset pixels are really referenced. */
+   *  side-chat handoff so the locked asset pixels are really referenced.
+   *  v1.9.0 逐张返回：两张候选各发一个请求，哪张先生成好哪张先显示
+   *  在资产卡与生成面板里，不等两张全齐；每张有自己的排队/生成中/
+   *  完成/失败状态与已用时。 */
   const generate2 = useCallback(async (opts: {
     key: string;
     purpose: Purpose;
@@ -2122,12 +2747,32 @@ export function App() {
     camera?: string;
     refs: Array<{ img: Img; refType: string; note: string }>;
     quiet?: boolean;
+    /** 面板标题（如资产名）；批量生成时 taskId 是排队时已登记的任务。 */
+    label?: string;
+    taskId?: string;
     onCandidates: (ids: number[]) => void;
   }): Promise<number> => {
     if (genBusyKeys.has(opts.key)) { if (!opts.quiet) showToast("这一项正在生成"); return 0; }
     markGen(opts.key, true);
+    const title = `生图「${opts.label || "资产"}」`;
+    const taskId = opts.taskId ?? startGenTask({
+      title, stage: "正在准备提示词与参考图",
+      items: ["候选图1", "候选图2"],
+      stallWarnSec: 75, stallRetrySec: 150,
+    });
+    if (opts.taskId) {
+      patchGenTask(taskId, {
+        status: "running", stage: "正在准备提示词与参考图",
+        startedAt: Date.now(), lastOutputAt: Date.now(), collapsed: false,
+      });
+    }
     setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "loading", image: null, error: null }, { status: "loading", image: null, error: null }] }));
+    let okCount = 0;
     try {
+      const needDescribe = opts.refs.some((r) => !r.img.description?.trim());
+      if (needDescribe) {
+        genTaskOutput(taskId, ["正在读参考图（AI 识图，把三视图特征转成生图能用的描述）…"], "", "AI 识图中");
+      }
       const references = await buildRefPayload(opts.refs);
       const drama = isDramaProfile(proj);
       const solo = isSoloLifeProfile(proj);
@@ -2148,56 +2793,118 @@ export function App() {
           : "portrait",
       };
       lastGenInputRef.current[opts.key] = input;
-      const result = await api.runGenerate(input);
-      const slots: Slot[] = result.slots.map((s) => s.ok && s.image
-        ? { status: "ok" as const, image: s.image, error: null }
-        : { status: "fail" as const, image: null, error: s.error ?? "生成失败" });
-      setSlotsByKey((m) => ({ ...m, [opts.key]: slots }));
-      const okImages = slots.filter((s) => s.image).map((s) => s.image!);
-      if (okImages.length > 0) {
-        setLocalImages((m) => ({ ...m, ...Object.fromEntries(okImages.map((i) => [i.id, i])) }));
-        opts.onCandidates(okImages.map((i) => i.id));
-      }
+      patchGenTask(taskId, { stage: "两张候选并行生成，哪张先好先显示" });
+      const runCandidate = async (variation: number): Promise<void> => {
+        genTaskItem(taskId, variation, { status: "running", startedAt: Date.now(), finishedAt: null, error: "" });
+        try {
+          const { slot } = await api.retrySlot({ ...input, variation });
+          if (slot.ok && slot.image) {
+            okCount++;
+            setSlotsByKey((m) => ({
+              ...m,
+              [opts.key]: (m[opts.key] ?? []).map((sl, i) => (i === variation
+                ? { status: "ok" as const, image: slot.image, error: null } : sl)),
+            }));
+            setLocalImages((m) => ({ ...m, [slot.image!.id]: slot.image! }));
+            opts.onCandidates([slot.image.id]);
+            genTaskItem(taskId, variation, { status: "done", finishedAt: Date.now() });
+            genTaskOutput(taskId,
+              [`候选图${variation + 1}已生成，显示在资产卡上，选1张锁定`],
+              `已生成 ${okCount}/2 张`);
+          } else {
+            const error = genErrorZh(new Error(slot.error ?? ""), `候选图${variation + 1}`);
+            setSlotsByKey((m) => ({
+              ...m,
+              [opts.key]: (m[opts.key] ?? []).map((sl, i) => (i === variation
+                ? { status: "fail" as const, image: null, error } : sl)),
+            }));
+            genTaskItem(taskId, variation, { status: "error", finishedAt: Date.now(), error });
+            genTaskOutput(taskId, [`候选图${variation + 1}失败：${error}`], `已生成 ${okCount}/2 张`);
+          }
+        } catch (e) {
+          const error = genErrorZh(e, `候选图${variation + 1}`);
+          setSlotsByKey((m) => ({
+            ...m,
+            [opts.key]: (m[opts.key] ?? []).map((sl, i) => (i === variation
+              ? { status: "fail" as const, image: null, error } : sl)),
+          }));
+          genTaskItem(taskId, variation, { status: "error", finishedAt: Date.now(), error });
+          genTaskOutput(taskId, [`候选图${variation + 1}失败：${error}`], `已生成 ${okCount}/2 张`);
+        }
+      };
+      await Promise.all([runCandidate(0), runCandidate(1)]);
       void invalidate();
-      if (!opts.quiet) {
-        showToast(okImages.length === 2 ? "已生成2张，选1张锁定" : `生成完成 ${okImages.length}/2，失败的可单独重试`);
+      if (okCount > 0) {
+        finishGenTask(taskId, true);
+        if (!opts.quiet) {
+          showToast(okCount === 2 ? "已生成2张，选1张锁定" : `生成完成 ${okCount}/2，失败的可单独重试`);
+        }
+      } else {
+        finishGenTask(taskId, false,
+          "两张候选都没生成出来。点重试重新生成，已有内容不会丢。",
+          () => { void generate2(opts); }, "重新生成2张");
+        if (!opts.quiet) showToast("两张都没生成出来，看生成面板点重试");
       }
-      return okImages.length;
+      return okCount;
     } catch (e) {
-      setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "fail", image: null, error: e instanceof Error ? e.message : "生成失败" }, { status: "fail", image: null, error: "生成失败" }] }));
-      if (!opts.quiet) showToast(e instanceof Error ? e.message : "生成失败");
+      const error = genErrorZh(e, title);
+      setSlotsByKey((m) => ({ ...m, [opts.key]: [{ status: "fail", image: null, error }, { status: "fail", image: null, error }] }));
+      finishGenTask(taskId, false, error, () => { void generate2(opts); }, "重新生成2张");
+      if (!opts.quiet) showToast(error);
       return 0;
     } finally {
       markGen(opts.key, false);
     }
-  }, [genBusyKeys, markGen, buildRefPayload, invalidate, showToast, proj]);
+  }, [genBusyKeys, markGen, buildRefPayload, invalidate, showToast, proj,
+    startGenTask, patchGenTask, genTaskOutput, genTaskItem, finishGenTask]);
 
   const retrySlot = useCallback(async (key: string, variation: number, onCandidates: (ids: number[]) => void) => {
     const input = lastGenInputRef.current[key];
     if (!input || genBusyKeys.has(key)) return;
     markGen(key, true);
+    const taskId = startGenTask({
+      title: `重试生成候选图${variation + 1}`,
+      stage: "正在生成这一张",
+      items: [`候选图${variation + 1}`],
+      stallWarnSec: 75, stallRetrySec: 150,
+    });
+    genTaskItem(taskId, 0, { status: "running", startedAt: Date.now() });
     setSlotsByKey((m) => ({ ...m, [key]: (m[key] ?? []).map((s, i) => (i === variation ? { status: "loading" as const, image: null, error: null } : s)) }));
     try {
       const { slot } = await api.retrySlot({ ...input, variation });
+      const error = slot.ok ? "" : genErrorZh(new Error(slot.error ?? ""), `候选图${variation + 1}`);
       setSlotsByKey((m) => ({
         ...m,
         [key]: (m[key] ?? []).map((s, i) => (i === variation
           ? slot.ok && slot.image
             ? { status: "ok" as const, image: slot.image, error: null }
-            : { status: "fail" as const, image: null, error: slot.error ?? "生成失败" }
+            : { status: "fail" as const, image: null, error }
           : s)),
       }));
       if (slot.ok && slot.image) {
         setLocalImages((m) => ({ ...m, [slot.image!.id]: slot.image! }));
         onCandidates([slot.image.id]);
         void invalidate();
+        genTaskItem(taskId, 0, { status: "done", finishedAt: Date.now() });
+        genTaskOutput(taskId, [`候选图${variation + 1}已生成，显示在资产卡上`], "已生成 1/1 张");
+        finishGenTask(taskId, true);
+      } else {
+        genTaskItem(taskId, 0, { status: "error", finishedAt: Date.now(), error });
+        finishGenTask(taskId, false, error,
+          () => { void retrySlot(key, variation, onCandidates); }, "再重试这一张");
       }
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "重试失败");
+      const error = genErrorZh(e, `候选图${variation + 1}重试`);
+      genTaskItem(taskId, 0, { status: "error", finishedAt: Date.now(), error });
+      finishGenTask(taskId, false, error,
+        () => { void retrySlot(key, variation, onCandidates); }, "再重试这一张");
+      showToast(error);
     } finally {
       markGen(key, false);
     }
-  }, [genBusyKeys, markGen, invalidate, showToast]);
+  }, [genBusyKeys, markGen, invalidate, showToast,
+    startGenTask, genTaskOutput, genTaskItem, finishGenTask]);
+
 
   /* ---------- uploads ---------- */
   const pickFile = (target: NonNullable<typeof fileTargetRef.current>, multiple = false) => {
@@ -3121,7 +3828,7 @@ export function App() {
    *  上下文每次按当前剧本现拼。enhanceText 是用户增强词原文、
    *  enhancedFragment 是 AI 融合后的英文片段：拼进提示词且优先执行，
    *  但不破坏干净分离；生成记录写回资产卡 enhanceLog。 */
-  const generateAsset = (asset: Asset, opts?: { quiet?: boolean; enhanceText?: string; enhancedFragment?: string }): Promise<number> => {
+  const generateAsset = (asset: Asset, opts?: { quiet?: boolean; enhanceText?: string; enhancedFragment?: string; taskId?: string }): Promise<number> => {
     const purpose: Purpose = asset.kind === "角色" ? "asset-character" : asset.kind === "场景" ? "asset-scene" : "asset-prop";
     const key = `asset:${asset.id}`;
     // 角色重新生成三视图时带它自己已有的三视图合图作参考；场景/道具不带任何参考图，避免串入角色，样子由故事上下文定。
@@ -3158,6 +3865,7 @@ export function App() {
       : "";
     return generate2({
       key, purpose, prompt: prompt + enhanceSection, refs, quiet: opts?.quiet,
+      label: asset.name || asset.kind, taskId: opts?.taskId,
       storyContext: proj ? assetStoryContext(proj, asset) : "",
       onCandidates: (ids) => {
         setProj((p) => {
@@ -3213,17 +3921,39 @@ export function App() {
     const queue = [...targets];
     let done = 0, okItems = 0, failItems = 0;
     setBatchGen({ total: targets.length, done: 0, queue: queue.map((a) => a.id) });
+    // 批量生图逐项登记（v1.9.0）：还没轮到的显示排队中，轮到自动
+    // 转生成中，每张候选各自计时，面板里一眼看清进度。
+    const taskIdByAsset = new Map<string, string>();
+    for (const asset of targets) {
+      const taskId = startGenTask({
+        title: `生图「${asset.name || asset.kind}」`,
+        stage: "排队中",
+        items: ["候选图1", "候选图2"],
+        stallWarnSec: 75, stallRetrySec: 150,
+      });
+      patchGenTask(taskId, { status: "queued" });
+      taskIdByAsset.set(asset.id, taskId);
+    }
     const worker = async () => {
       while (queue.length > 0 && !batchCancelRef.current) {
         const asset = queue.shift()!;
         setBatchGen((b) => (b ? { ...b, queue: queue.map((a) => a.id) } : b));
-        const ok = await generateAsset(asset, { quiet: true });
+        const ok = await generateAsset(asset, { quiet: true, taskId: taskIdByAsset.get(asset.id) });
         done++;
         if (ok > 0) okItems++; else failItems++;
         setBatchGen((b) => (b ? { total: b.total, done, queue: queue.map((a) => a.id) } : b));
       }
     };
     await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, targets.length) }, () => worker()));
+    if (batchCancelRef.current) {
+      for (const asset of queue) {
+        const taskId = taskIdByAsset.get(asset.id);
+        if (taskId) {
+          finishGenTask(taskId, false, "已停止一键生成，这项还没开始。点重试单独生成这一项。",
+            () => { void generateAsset(asset); }, "单独生成这一项");
+        }
+      }
+    }
     setBatchGen(null);
     if (batchCancelRef.current) {
       showToast(`已停止一键生成：完成 ${done}/${targets.length} 项，剩下的可再点一键生成`);
@@ -3262,6 +3992,12 @@ export function App() {
     if (!proj || enhancingId || genBusyKeys.has(`asset:${asset.id}`)) return;
     expandAssetCandidates(asset.id);
     setEnhancingId(asset.id);
+    const taskId = startGenTask({
+      title: `增强提示词「${asset.name || asset.kind}」`,
+      stage: "AI 正在把你的要求融合成生图提示词",
+      items: ["融合增强词"],
+    });
+    genTaskItem(taskId, 0, { status: "running", startedAt: Date.now() });
     let fragment = "";
     try {
       const data = await api.aiStage({
@@ -3278,8 +4014,22 @@ export function App() {
         ].filter(Boolean).join("\n").slice(0, 6000),
       });
       fragment = data.script.trim();
-    } catch {
+      genTaskItem(taskId, 0, { status: "done", finishedAt: Date.now() });
+      genTaskOutput(taskId, [
+        `你的要求：${text}`,
+        `AI 融合后的生图片段：${fragment || "（空）"}`,
+      ], fragment ? `已融合 ${fragment.length} 字` : "");
+      finishGenTask(taskId, Boolean(fragment),
+        fragment ? "" : "增强词融合返回为空，已按你的原话继续生图。",
+        null);
+      if (!fragment) patchGenTask(taskId, { stage: "融合为空，已按原话生图" });
+    } catch (e) {
       fragment = "";
+      const error = genErrorZh(e, "增强词融合");
+      genTaskItem(taskId, 0, { status: "error", finishedAt: Date.now(), error });
+      genTaskOutput(taskId, [`${error}不卡住，已按你的原话继续生图。`]);
+      finishGenTask(taskId, false, `${error}已按你的原话继续生图，不用等。`, null);
+      patchGenTask(taskId, { stage: "融合失败，已按原话生图" });
     } finally {
       setEnhancingId(null);
     }
@@ -4523,7 +5273,7 @@ export function App() {
                   ))}
                 </div>
               </div>
-              <button type="button" aria-label={ideas ? "换一批" : "AI帮我想"} className={`${btnAccent} w-full py-3`}
+              <button type="button" aria-label={ideas && ideas.length > 0 ? "换一批" : "AI帮我想"} className={`${btnAccent} w-full py-3`}
                 disabled={ideasBusy || aiBusy !== null}
                 onClick={() => {
                   if (!inspireDir) {
@@ -4533,7 +5283,7 @@ export function App() {
                   setInspireHint("");
                   void generateIdeas(inspireDir);
                 }}>
-                {ideasBusy ? "AI 先联网搜热点，再想灵感…" : ideas ? "换一批" : "AI帮我想"}
+                {ideasBusy ? "AI 先联网搜热点，再想灵感…" : ideas && ideas.length > 0 ? "换一批" : "AI帮我想"}
               </button>
               {inspireHint && (
                 <p className="text-[12px] text-[var(--text)]" role="status">{inspireHint}</p>
@@ -4559,7 +5309,7 @@ export function App() {
                   )}
                 </div>
               )}
-              {ideas && (
+              {ideas && ideas.length > 0 && (
                 <div className="space-y-2">
                   {ideas.map((idea) => {
                     const selected = pickedIdea === idea.title
@@ -5954,6 +6704,110 @@ export function App() {
       )}
 
       <div className="h-28" aria-hidden="true" />
+
+      {/* AI 生成实时输出面板（v1.9.0）：固定在底部导航上方，不占版面、
+          不跳滚动；分段产出逐段出现在这里（同时也落到对应步骤里）。
+          完成后自动收起成一行，可展开回看；报错保持展开并可重试。 */}
+      {genTasks.length > 0 && (
+        <div className="fixed inset-x-0 bottom-24 z-30 flex justify-center px-4" aria-label="AI生成实时输出">
+          <div className="w-full max-w-[880px] space-y-2">
+            {genTasks.map((t) => {
+              const elapsed = Math.max(
+                (t.finishedAt ?? genNow) - t.startedAt,
+                ((t.finishedTick ?? genTick) - t.startedTick) * 1000,
+              );
+              const sinceOutput = Math.max(
+                Math.floor((genNow - t.lastOutputAt) / 1000),
+                genTick - t.lastOutputTick,
+              );
+              const stalled = t.status === "running" && sinceOutput >= t.stallWarnSec;
+              const longStalled = t.status === "running" && sinceOutput >= t.stallRetrySec;
+              return (
+                <section key={t.id} role="status" aria-label={`${t.title}生成状态`}
+                  className="rounded-md border border-[rgba(242,239,230,0.35)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg">
+                  <div className="flex items-center gap-2">
+                    <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${t.status === "running" || t.status === "queued" ? "animate-pulse bg-[var(--accent)]" : t.status === "done" ? "bg-[var(--ok)]" : "bg-[var(--bad)]"}`} />
+                    <p className="min-w-0 flex-1 text-[13px] font-medium leading-5">
+                      {t.title} · {t.status === "queued" ? "排队中" : t.stage}
+                    </p>
+                    <span className="shrink-0 text-[11px] text-[var(--dim)]">已用时 {fmtElapsed(elapsed)}</span>
+                    <button type="button" aria-label={t.collapsed ? `展开${t.title}的生成输出` : `收起${t.title}的生成输出`}
+                      className="shrink-0 px-1 text-[12px] text-[var(--dim)]"
+                      onClick={() => patchGenTask(t.id, { collapsed: !t.collapsed })}>
+                      {t.collapsed ? "展开" : "收起"}
+                    </button>
+                    {(t.status === "done" || t.status === "error") && (
+                      <button type="button" aria-label={`关闭${t.title}的生成面板`}
+                        className="shrink-0 px-1 text-[12px] text-[var(--dim)]"
+                        onClick={() => setGenTasks((prev) => prev.filter((x) => x.id !== t.id))}>
+                        关闭
+                      </button>
+                    )}
+                  </div>
+                  {!t.collapsed && (
+                    <div className="mt-1.5 space-y-1.5">
+                      <p className="text-[12px] leading-5 text-[var(--dim)]">
+                        {t.produced ? `已产出：${t.produced} · ` : ""}
+                        {t.status === "running"
+                          ? sinceOutput <= 2 ? "刚刚有新输出" : `最近一次新输出在 ${sinceOutput} 秒前`
+                          : t.status === "done" ? `共用时 ${fmtElapsed(elapsed)}，产出已落到对应步骤里`
+                            : t.status === "queued" ? "排队等前面的生成跑完，轮到它会自动开始"
+                              : "已产出的部分保留着，没有丢"}
+                      </p>
+                      {stalled && !longStalled && (
+                        <p className="text-[12px] leading-5 text-[var(--text)]">
+                          已 {sinceOutput} 秒没有新输出——这一段还在等模型返回，不一定是坏了，再等等看；超过 {t.stallRetrySec} 秒还没动静就可以重试。
+                        </p>
+                      )}
+                      {longStalled && (
+                        <p className="text-[12px] leading-5 text-[var(--bad)]">
+                          已 {sinceOutput} 秒没有新输出，可能卡住了。可以点重试重新发起（已产出的段落会保留，只补没回来的）。
+                        </p>
+                      )}
+                      {t.items.length > 0 && (
+                        <ul className="space-y-0.5">
+                          {t.items.map((item, i) => (
+                            <li key={i} className="flex items-baseline gap-2 text-[12px] leading-5">
+                              <span aria-hidden="true" className={item.status === "done" ? "text-[var(--ok)]" : item.status === "error" ? "text-[var(--bad)]" : "text-[var(--dim)]"}>
+                                {item.status === "done" ? "✓" : item.status === "error" ? "✗" : item.status === "running" ? "◐" : "○"}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                              <span className="shrink-0 text-[11px] text-[var(--dim)]">
+                                {item.status === "queued" ? "排队中"
+                                  : item.status === "running" ? `生成中 · 已等 ${fmtElapsed(Math.max(genNow - (item.startedAt ?? genNow), (genTick - (item.startedTick ?? genTick)) * 1000))}`
+                                    : item.status === "done" ? `完成 · 用时 ${fmtElapsed(Math.max((item.finishedAt ?? genNow) - (item.startedAt ?? genNow), ((item.finishedTick ?? genTick) - (item.startedTick ?? genTick)) * 1000))}`
+                                      : `失败${item.error ? `：${item.error}` : ""}`}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {t.lines.length > 0 && (
+                        <div className="max-h-44 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2" aria-label={`${t.title}已产出内容`}>
+                          {t.lines.map((line, i) => (
+                            <p key={i} className="whitespace-pre-wrap text-[12px] leading-5 text-[var(--text)]">{line}</p>
+                          ))}
+                        </div>
+                      )}
+                      {t.status === "error" && t.error && (
+                        <p className="text-[12px] leading-5 text-[var(--bad)]" role="alert">{t.error}</p>
+                      )}
+                      {t.retry && (t.status === "error" || longStalled) && (
+                        <button type="button" aria-label={`${t.retryLabel}${t.title}`}
+                          className="rounded-full border border-[rgba(242,239,230,0.35)] px-4 py-1.5 text-[12px] font-medium"
+                          onClick={() => { const retry = t.retry; if (retry) retry(); }}>
+                          {t.retryLabel}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div className="fixed inset-x-0 bottom-24 z-40 flex justify-center px-4">
           <p className="rounded-full bg-[var(--text)] px-5 py-2.5 text-[13px] font-medium text-[var(--bg)]">{toast}</p>

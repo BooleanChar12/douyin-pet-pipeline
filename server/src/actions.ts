@@ -1274,7 +1274,7 @@ export const Actions = {
   }),
 
   aiStage: defineAction({
-    description: "用服务端文本模型生成某一步（选题角度/剧本/资产提取（只分析名词实体）/按剧本拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），剧本与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共8步，v1.8.0 删除成片想象步）：选萌宠→说主题→剧本→资产锁定（依据剧本+主题/对白表/账本提取名词实体资产）→分镜拆解（按剧本+对白表/账本/已锁定资产名拆）→分镜图→生成视频→发布包。资产只分析名词实体：角色/场景地点/道具物件，方位词组（窗边/桌边/沙发旁）与动作、情绪、天气、氛围一律不建卡，提取提示词规则+确定性过滤双层把关，手动卡不受限、已有卡不自动删。旧项目已有 vision 数据保留在 JSON 里不展示不使用，旧步号映射到新8步。长片分镜防超时（v1.8.1）：60秒以上分镜服务端按约30秒一段分段并行拆再拼接（按对白表顺序均分、单段失败重试一次），每个任务只产出它需要的字段，分镜类只带分镜专用精简规则、每镜字段限长，运镜/补神态只回需要的字段不抄回整表。",
+    description: "用服务端文本模型生成某一步（选题角度/剧本/资产提取（只分析名词实体）/按剧本拆分镜（每镜含定格瞬间）/单场/单镜/重写运镜/一键补神态+定格瞬间/发布包/资产增强提示词融合），结果由用户确认后才应用。剧本与分镜按业界最佳实践（v1.4.0）：剧本一段话内部按钩子0-3秒→铺垫→2-3个递进升级→高潮兑现→循环/互动结尾骨架写，钩子类型库（结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头）、禁打招呼铺垫、静音可读、一个核心冲突、承诺与兑现对等、选题一句话承诺+兑现、抽象词禁令、剧本自检；分镜每镜四要素（景别机位/主体动作进行时/有动机运镜/时长转场）+神态定格后期字幕稿后期声音稿，生成视频无声无字幕（不要任何角色声音和画面文字，声音字幕后期手动配，唱歌说话只保留张嘴口型表演），叙事点密度（12-15秒4-5个、25-35秒7-9个、45-60秒10-14个，叙事点≠切镜数与长镜调和）、每镜新信息、景别变化曲线、切镜点在动作中、竖屏主体占比与字幕安全区、分镜自检。成片画面（分镜/分镜图/封面/视频）统一真实手机拍摄（真实世界实拍、现有光源、真实毛发材质、手持动态），剧本与分镜不写动画/CG/影棚类风格说法，视频步自检拦截（只查成片画面）；资产锁定图是参考素材，按明亮奶油风家居杂志/样板间质感生成（米白奶油色、浅木、芥末黄小点缀、阳光斜洒、色彩清爽低饱和、崭新无磨损无杂物，场景尤其如此、角色/道具同样明亮干净精致），资产增强融合也按这个基调。三档（formatProfile）：classic 经典档不变；dialogue-drama 职业对白短剧（真实地点/对白冲突/伏笔回收）；solo-life 单人生活档 v1.6.0/v1.6.1（16:9约90秒、无固定骨架的15种结构引擎库、每集先定主+副引擎、灵感卡带引擎标签同批不重复、历史引擎避重、重新生成默认换引擎、碎碎念+画外音对白表 reaction 可空、精致生活实拍、表情大半1–2档、穿搭连续性、主镜5–8秒+插入反应2–3秒、纯插入镜不带角色、资产按场景类型奶油只限家里）。流水线顺序（共8步，v1.8.0 删除成片想象步）：选萌宠→说主题→剧本→资产锁定（依据剧本+主题/对白表/账本提取名词实体资产）→分镜拆解（按剧本+对白表/账本/已锁定资产名拆）→分镜图→生成视频→发布包。资产只分析名词实体：角色/场景地点/道具物件，方位词组（窗边/桌边/沙发旁）与动作、情绪、天气、氛围一律不建卡，提取提示词规则+确定性过滤双层把关，手动卡不受限、已有卡不自动删。旧项目已有 vision 数据保留在 JSON 里不展示不使用，旧步号映射到新8步。长片分镜防超时（v1.8.1）：60秒以上分镜服务端按约30秒一段分段并行拆再拼接（按对白表顺序均分、单段失败重试一次），每个任务只产出它需要的字段，分镜类只带分镜专用精简规则、每镜字段限长，运镜/补神态只回需要的字段不抄回整表。AI生成实时输出（v1.9.0）：可选 part 分段参数让客户端拆段调用逐段显示（选题两批/剧本两段/资产按类别/分镜按段/运镜神态按镜批/发布包两段），不传 part 行为不变，底层无逐字流式不做假进度。",
     request: z.object({
       kind: z.enum(["topic", "script", "scene", "storyboard", "shot", "camera", "expression", "publish", "extract", "enhance"]),
       template: z.string().max(80),
@@ -1290,6 +1290,16 @@ export const Actions = {
       soloEngineLocked: z.boolean().optional(),
       soloRegenerate: z.boolean().optional(),
       avoidEngines: z.array(z.string().max(40)).max(15).optional(),
+      // 分段生成（v1.9.0 实时输出）：客户端把一次生成拆成几段并行/
+      // 顺序调用，每段一回来就先显示，不等全部拼完。index 从 0 起，
+      // count 是总段数；from/to 是运镜/补神态的镜号范围（1 起、含两端）。
+      // 不传 part 时行为与旧版一致（整任务一次生成）。
+      part: z.object({
+        index: z.number().int().min(0).max(7),
+        count: z.number().int().min(1).max(8),
+        from: z.number().int().min(1).max(60).optional(),
+        to: z.number().int().min(1).max(60).optional(),
+      }).optional(),
     }),
     response: z.object({
       options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
@@ -1417,6 +1427,34 @@ ${storyboardKind ? DRAMA_STORYBOARD_GUIDE : DRAMA_GUIDE}
                   : args.kind === "publish"
                     ? "发布包按对白短剧档执行：标题带职业身份与对白金句悬念，不剧透结尾回收/算账结果。"
                     : "其余字段照任务说明，shotType/speaker/dialogueChannel/continuityState 原样抄回不要改。"}`;
+      /* 分段生成说明（v1.9.0）：客户端拆段调用时，每段只产出自己那
+         一份，先到先显示。说明拼在任务说明之后、优先级最高，覆盖
+         上文「一次生成全部」的说法；不传 part 时为空、行为不变。 */
+      const part = args.part && args.part.count > 1 ? args.part : null;
+      const partNote = !part ? "" : (() => {
+        const k = part.index + 1;
+        if (args.kind === "topic") return `\n\n分段要求（最高优先级）：选题角度分${part.count}批并行生成，你只负责第${k}批，只生成2个角度（options 填2项），不要生成4个。${k === 1 ? "这一批钩子优先用结果前置/矛盾反差，角度偏情绪共鸣与身份反差。" : "这一批钩子优先用未完成动作/具体数字/视觉异常/直视镜头，角度偏笑点、悬念与连载感，与常见角度明显拉开，不要和另一批撞题材。"}单人生活档时每个角度的结构引擎仍互不重复。`;
+        if (args.kind === "script") {
+          if (drama || solo) return k === 1
+            ? `\n\n分段要求（最高优先级）：剧本分两段生成，你负责第1段：只写 script 一段话完整故事（长度与结构照上文档位要求）和引擎字段，dialogueLines 与 setupPayoffs 这次不要填（下一段依据你写好的故事再填对白表与账本）。关键台词仍在故事里带出。`
+            : `\n\n分段要求（最高优先级）：剧本分两段生成，你负责第2段：故事已经写好、在上下文「已写好的剧本」里，不要重写故事、script 填空字符串；只依据这个故事填 dialogueLines 完整对白表与 setupPayoffs 账本（句数/秒数/条数照上文档位要求），台词与故事里带出的关键台词一致。`;
+          return k === 1
+            ? `\n\n分段要求（最高优先级）：剧本分两段顺序写，你负责前半段：script 只填故事的前半段（约80-160字，一段话）：钩子开场、起因和经过推进到转折点前停住，不要写转折兑现和结尾，不要分段不要标题。`
+            : `\n\n分段要求（最高优先级）：剧本分两段顺序写，前半段已写好、在上下文「已写好的前半段」里。你只续写后半段：script 只填后半段文字（约70-150字），紧接前半段最后一句往下写转折/笑点与结尾，拼起来是一段完整故事；不要重复前半段内容、不要另起一段、不要标题。`;
+        }
+        if (args.kind === "extract") {
+          const cat = ["角色", "场景", "道具"][part.index] ?? "道具";
+          return `\n\n分段要求（最高优先级）：资产分析按类别分三段并行，你只负责「${cat}」这一类：entities 只填 category=${cat} 的名词实体，其他类别一律不要填（另外两段在并行提取）。${cat}的提取规则、命名与去重照上文。`;
+        }
+        if (args.kind === "publish") return k === 1
+          ? `\n\n分段要求（最高优先级）：发布包分两段并行生成，你负责第1段：只填 title、coverText、pinned 三个字段，body 与 tags 填空字符串。`
+          : `\n\n分段要求（最高优先级）：发布包分两段并行生成，你负责第2段：只填 body 与 tags 两个字段，title、coverText、pinned 填空字符串。`;
+        if (args.kind === "camera" || args.kind === "expression") {
+          const from = part.from ?? 1; const to = part.to ?? from;
+          return `\n\n分段要求（最高优先级）：${args.kind === "camera" ? "运镜重写" : "补神态+定格"}分批并行，你只负责上下文分镜的第${from}–${to}镜：shots 只填这${to - from + 1}镜、同顺序逐镜对应，不要返回其他镜。通盘考虑仍看全表（相邻镜不重复、景别曲线），但只输出你负责的这几镜。`;
+        }
+        return "";
+      })();
       const basePrompt = `${solo
           ? `你是一个抖音单人生活档策划，正在做一条 ${aspect}${aspect === "16:9" ? "横屏" : "竖屏"}、约${target}秒的萌宠单人生活片（明亮精致生活实拍、自己碎碎念+店员路人画外音、食物道具插入镜；生成视频无声无字幕、声音字幕后期手动配，剧情文字照资产）。`
           : drama
@@ -1427,7 +1465,7 @@ ${PET_PERSONA}${dramaAddendum}${soloAddendum}
 已有内容与锁定规则（必须遵守，不要推翻已确认决定）：
 ${args.context}
 萌宠称呼（硬规则，通用版不预设萌宠）：只有上下文明确给了「本项目已选定的萌宠」名字，或用户要求/主题里自己写了名字，才用那个名字；否则一律用「小猫/小狗/萌宠」泛称，禁止编造具体名字，也禁止假设是之前项目/萌宠宇宙里的某只已有角色。
-任务：${task}
+任务：${task}${partNote}
 ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不要展开场次、镜头、字幕等细节，那些留给分镜步；" : "只说核心，不啰嗦，"}简体中文（生图/视频提示词除外）。`;
       /* 按任务精简输出结构（v1.8.1 防生成超时）：以前所有任务共用
          一个全字段结构，模型每步都要把无关字段逐个填空；长片分镜
@@ -1457,14 +1495,14 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
         freezeMoment: "", scene: "", continuity: "", subtitle: "", meow: "",
         group: 1, shotType: "", speaker: "", dialogueChannel: "", continuityState: "",
       });
-      if (args.kind === "storyboard" && target >= 60) {
+      if (args.kind === "storyboard" && (part || target >= 60)) {
         /* 长片分镜分段并行拆（v1.8.1）：60 秒拆 2 段、90 秒拆 3 段、
            120 秒拆 4 段，每段约 30 秒同时生成再按段拼接。一次拆
            完整张 90 秒分镜表实测必然超时；分段后每段输出约 1/3，
            总耗时约等于一段。分段按对白表顺序均分（上下文里数对白
            句数），没有对白表就按剧本情节进度均分；每段都带完整
            剧本+对白表+账本上下文，承接关系靠分段要求写清。 */
-        const segments = Math.min(4, Math.ceil(target / 30));
+        const segments = part ? part.count : Math.min(4, Math.ceil(target / 30));
         const dialogueCount = (args.context.match(/^\d+\.\s[^\n]*（(?:画内|画外|电话|系统提示)/gm) ?? []).length;
         const segPrompt = (k: number): string => {
           const a = Math.round((target * (k - 1)) / segments);
@@ -1476,18 +1514,25 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
 
 分段拆解要求（最高优先级，覆盖上文「拆完整分镜表」的说法）：全片约${target}秒，服务端把分镜拆成${segments}段并行生成，你只负责第${k}段（共${segments}段），覆盖全片约第${a}–${b}秒对应的剧本情节${lineRange}。只输出本段的分镜（本段时长合计约${b - a}秒、通常5–8镜），不要重复其他段的情节和台词，不要把全片都拆完；本段台词照对白表原文填 subtitle、说话人照对白表。${k === 1 ? "首镜就是钩子画面。" : "承接上一段结尾的道具/穿搭/位置状态，第一镜顺着上一段最后一镜接上。"}${k === segments ? "尾镜落兑现/循环/互动收尾。" : "最后一镜为下一段留自然衔接，不要提前收尾兑现。"}group 填 ${k}。`;
         };
-        const parts = await Promise.all(
-          Array.from({ length: segments }, async (_, i) => {
-            const schema = z.object({ shots: z.array(aiShot) });
-            try {
-              return await infer(segPrompt(i + 1), schema);
-            } catch {
-              // 单段失败重试一次（其余段并行不受影响），再失败才整体报错。
-              return infer(segPrompt(i + 1), schema);
-            }
-          }),
-        );
-        result.shots = parts.flatMap((part) => part.shots);
+        if (part) {
+          // 客户端分段调用（v1.9.0）：只生成这一段就返回，界面立刻
+          // 显示这一段分镜；失败重试由客户端按段发起。
+          const r = await infer(segPrompt(part.index + 1), z.object({ shots: z.array(aiShot) }));
+          result.shots = r.shots;
+        } else {
+          const parts = await Promise.all(
+            Array.from({ length: segments }, async (_, i) => {
+              const schema = z.object({ shots: z.array(aiShot) });
+              try {
+                return await infer(segPrompt(i + 1), schema);
+              } catch {
+                // 单段失败重试一次（其余段并行不受影响），再失败才整体报错。
+                return infer(segPrompt(i + 1), schema);
+              }
+            }),
+          );
+          result.shots = parts.flatMap((seg) => seg.shots);
+        }
       } else if (args.kind === "topic") {
         const r = await infer(basePrompt, z.object({
           options: z.array(z.object({ topic: z.string(), hook: z.string(), script: z.string(), soloEngine: z.string(), soloEngineSecondary: z.string() })),
@@ -1497,6 +1542,14 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
         result.options = r.options;
         result.soloPrimaryEngine = r.soloPrimaryEngine;
         result.soloSecondaryEngine = r.soloSecondaryEngine;
+      } else if (args.kind === "script" && part && part.index === 1 && (drama || solo)) {
+        // 第2段只填对白表+账本（故事第1段已写好、客户端带在上下文里）。
+        const r = await infer(basePrompt, z.object({
+          dialogueLines: z.array(aiDialogueLine),
+          setupPayoffs: z.array(aiSetupPayoff),
+        }));
+        result.dialogueLines = r.dialogueLines;
+        result.setupPayoffs = r.setupPayoffs;
       } else if (args.kind === "script") {
         const r = await infer(basePrompt, z.object({
           script: z.string(),
@@ -1523,6 +1576,21 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       } else if (args.kind === "enhance") {
         const r = await infer(basePrompt, z.object({ script: z.string() }));
         result.script = r.script;
+      } else if (args.kind === "publish" && part) {
+        if (part.index === 0) {
+          const r = await infer(basePrompt, z.object({
+            title: z.string(), pinned: z.string(), coverText: z.string(),
+          }));
+          result.title = r.title;
+          result.pinned = r.pinned;
+          result.coverText = r.coverText;
+        } else {
+          const r = await infer(basePrompt, z.object({
+            body: z.string(), tags: z.string(),
+          }));
+          result.body = r.body;
+          result.tags = r.tags;
+        }
       } else if (args.kind === "publish") {
         const r = await infer(basePrompt, z.object({
           title: z.string(), body: z.string(), tags: z.string(), pinned: z.string(), coverText: z.string(),
@@ -1579,6 +1647,10 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       // 确定性丢弃（海边→海滩等先规范化），客户端建卡前再过滤一遍。
       if (args.kind === "extract") {
         result.entities = filterAssetNounEntities(result.entities);
+        if (part) {
+          const cat = ["角色", "场景", "道具"][part.index];
+          if (cat) result.entities = result.entities.filter((e) => e.category === cat);
+        }
       }
       return result;
     },
@@ -1586,7 +1658,7 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
 
 
   aiInspiration: defineAction({
-    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。formatProfile=solo-life 时按单人生活档想（15种结构引擎库、每张卡带 soloEngine 引擎标签且同批互不重复、avoidEngines 历史避重、不推双宠互动、禁止每张都套采购-回家-吃饭链）；petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。",
+    description: "AI 灵感生成（第2步说主题时用，此时第1步已选过萌宠）：先按用户选的内容方向联网搜索当前抖音热点（唱歌搜抖音热歌榜/热门BGM，吐槽/节日搜时事热点热梗，其他方向搜该类爆款选题，随机搜萌宠爆款+今日热点），再基于搜索结果生成恰好 3 张萌宠视频灵感卡（标题/一句话主题/钩子/为什么容易火/建议时长/制作难度/依据的热点或歌曲）；唱歌方向 3 张各对应一首搜到的当前热歌（歌名+歌手+为什么适合萌宠唱+对口型段落建议），吐槽方向对象任意（时事热点/事物/生活一切，不限定主人）；萌宠就是一个小小的人、完整人类生活与情感、独立自主、尽量不出现主人。formatProfile=solo-life 时按单人生活档想（15种结构引擎库、每张卡带 soloEngine 引擎标签且同批互不重复、avoidEngines 历史避重、不推双宠互动、禁止每张都套采购-回家-吃饭链）；petNames 是本项目已选定并命名的萌宠，传了就用它的名字，没传只用泛称；换一批避开已出过的标题。搜索失败时 searched=false 并在 searchNote 明说兜底，绝不编造榜单名次。AI生成实时输出（v1.9.0）：phase=search 只搜索先返回来源与 searchDigest，phase=cards 带回搜索结果生成、cardIndex 指定只生成那一张（3张并行逐张显示，assignedDirection/assignedEngine 预定方向引擎防撞），不传 phase 行为不变。",
     request: z.object({
       direction: z.string().max(40),
       avoid: z.array(z.string().max(120)).max(60),
@@ -1595,8 +1667,20 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       aspectRatio: z.enum(["9:16", "16:9"]).optional(),
       targetDuration: z.number().int().min(10).max(300).optional(),
       avoidEngines: z.array(z.string().max(40)).max(15).optional(),
+      // 分段生成（v1.9.0 实时输出）：phase=search 只联网搜索先返回
+      // 来源；phase=cards 带回搜索结果生成灵感卡，cardIndex 指定时
+      // 只生成那一张（3 张并行、先到先显示）。不传 phase 行为不变。
+      phase: z.enum(["search", "cards"]).optional(),
+      searchDigest: z.string().max(10000).optional(),
+      searched: z.boolean().optional(),
+      searchNote: z.string().max(2000).optional(),
+      sources: z.array(z.object({ title: z.string().max(200), url: z.string().max(2000) })).max(6).optional(),
+      cardIndex: z.number().int().min(0).max(2).optional(),
+      assignedDirection: z.string().max(40).optional(),
+      assignedEngine: z.string().max(40).optional(),
     }),
     response: z.object({
+      searchDigest: z.string(),
       ideas: z.array(z.object({
         title: z.string(), theme: z.string(), hook: z.string(), why: z.string(),
         duration: z.string(), difficulty: z.string(), direction: z.string(), basis: z.string(),
@@ -1625,7 +1709,12 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       let digest = "";
       let sources: { title: string; url: string }[] = [];
       let searched = false;
-      try {
+      if (args.phase === "cards") {
+        // 第2段：搜索结果由客户端带回，不再重复联网搜索。
+        digest = (args.searchDigest ?? "").slice(0, 9000);
+        searched = Boolean(args.searched) && digest.length > 200;
+        sources = (args.sources ?? []).slice(0, 6);
+      } else try {
         const results = await Promise.all(queries.map((q) =>
           ctx.tool.web_search(q, { language_code: "zh", since, timeout_secs: 60 })
             .catch(() => null),
@@ -1634,7 +1723,8 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
         const seenUrl = new Set<string>();
         for (const [qi, r] of results.entries()) {
           if (!r) continue;
-          for (const item of (r.content.results ?? []).slice(0, 8)) {
+          const searchItems = (r.content as { results?: Array<{ title?: string; snippet?: string; url?: string; published_at?: string }> } | null)?.results ?? [];
+          for (const item of searchItems.slice(0, 8)) {
             const title = (item.title ?? "").trim();
             const snippet = (item.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 420);
             if (!title && !snippet) continue;
@@ -1651,9 +1741,20 @@ ${args.kind === "script" && !drama && !solo ? "剧本只写一段话故事，不
       } catch {
         searched = false;
       }
-      const searchNote = searched
-        ? `已联网搜索：${queries.join("；")}。灵感按搜到的当前热点/歌曲想，每张卡的「依据」写明用了哪个热点或哪首歌。`
-        : `这次联网搜索没拿到可用结果（搜的是：${queries.join("；")}），下面 3 张是按通用爆款形态想的兜底，未核实当前热点/榜单，卡片「依据」会如实标注；点「换一批」可重试搜索。`;
+      const searchNote = args.phase === "cards" && args.searchNote
+        ? args.searchNote
+        : searched
+          ? `已联网搜索：${queries.join("；")}。灵感按搜到的当前热点/歌曲想，每张卡的「依据」写明用了哪个热点或哪首歌。`
+          : `这次联网搜索没拿到可用结果（搜的是：${queries.join("；")}），下面 3 张是按通用爆款形态想的兜底，未核实当前热点/榜单，卡片「依据」会如实标注；点「换一批」可重试搜索。`;
+      if (args.phase === "search") {
+        // 第1段只搜索：先把来源返回给界面显示，再并行生成 3 张卡。
+        return { searchDigest: digest, ideas: [], searched, searchNote, sources };
+      }
+      const cardIndex = args.phase === "cards" ? args.cardIndex : undefined;
+      const cardCount = cardIndex === undefined ? 3 : 1;
+      const assignedDir = args.assignedDirection && DIRECTION_NAMES.includes(args.assignedDirection)
+        ? args.assignedDirection : "";
+      const cardNote = cardIndex === undefined ? "" : `\n分段要求（最高优先级）：灵感卡分3张并行生成，你只负责第${cardIndex + 1}张，只生成1张卡（ideas 填1项），不要生成3张。${assignedDir ? `这一张的方向定为「${assignedDir}」，direction 填「${assignedDir}」。` : ""}${args.formatProfile === "solo-life" && args.assignedEngine && soloEngineOf(args.assignedEngine) ? `这一张的结构引擎定为「${soloEngineOf(args.assignedEngine)!.name}」（id=${args.assignedEngine}），soloEngine 填这个 id，不要换引擎。` : ""}${["这一张主打情绪共鸣/陪伴感，钩子落在具体生活瞬间。", "这一张主打反差与笑点，钩子落在意外画面或一句话。", "这一张主打悬念与连载感，结尾留能追更的钩子。"][cardIndex]}${picked === "唱歌对口型" ? `唱歌方向选歌：第${cardIndex + 1}张用搜索结果里按出现顺序的第${cardIndex + 1}首不同的当前热歌（跳过前面已出现的歌），不要和另外两张撞歌。` : ""}`;
 
       const ideaSchema = z.object({
         ideas: z.array(z.object({
@@ -1684,21 +1785,21 @@ ${digest}
  grounding 硬规则：歌名、歌手、热点词条、热梗只能用上面搜索结果里真实出现的；搜索结果里没写的榜单名次、播放量、热度数字一律不要编（不要写「热歌榜第X名」除非搜索结果原文写了）。每张卡 basis 写清依据：用了哪个热点/哪首歌/哪个爆款选题，来自哪条搜索结果的标题。`
   : "注意：这次联网搜索失败、没有搜索结果可用。不要假装知道当前热歌榜/热点，不要编造榜单名次和当前热梗；按通用爆款形态想，每张卡 basis 如实写「未联网核实，按通用爆款形态想的兜底」。" }
 方向库（direction 字段只能填这些名字之一）：${DIRECTION_NAMES.join("、")}。
-${picked === "随机" ? "用户选了随机：3 张卡从方向库里混搭，3 张分属不同方向，每张 direction 填它所属的方向名。" : `用户选了方向「${picked}」：3 张卡全部属于这个方向，direction 都填「${picked}」，但角度、场景、情绪要彼此明显不同。`}
+${assignedDir ? `这一张卡的方向已定为「${assignedDir}」，direction 填「${assignedDir}」。` : picked === "随机" ? "用户选了随机：3 张卡从方向库里混搭，3 张分属不同方向，每张 direction 填它所属的方向名。" : `用户选了方向「${picked}」：3 张卡全部属于这个方向，direction 都填「${picked}」，但角度、场景、情绪要彼此明显不同。`}
 ${picked === "唱歌对口型" ? "唱歌方向硬规则：3 张卡各对应一首不同的当前抖音热歌（从搜索结果里选真实出现的歌），theme 里写清《歌名》-歌手，why 写清为什么适合萌宠唱（旋律/歌词情绪/反差），hook 写对口型段落建议（唱副歌哪句、什么表情和身体律动、镜头怎么拍），basis 写这首歌在搜索结果里的出处。选歌优先级（硬规则）：先从标题/内容明确是当前榜单的搜索结果里选——热歌榜、抖音排行榜、本周/本月热门、当前热门声音这类来源列出的歌；「热歌600首」「热门歌曲大合集」这类泛收录合集不能证明歌曲在当前热歌榜上，只能在当前榜单来源里凑不够3首时兜底，且 basis 必须明说「当前榜单来源歌曲不足，此歌来自泛热歌合集兜底、未证明在当前热歌榜」。不要三张用同一首歌，不要用搜索结果里没有的歌冒充当前热歌。" : ""}
 ${picked === "开口说话吐槽" ? "吐槽方向硬规则：吐槽对象任意——时事热点、事物现象、生活里的一切都可以（天气、物价、堵车、手机、自己上班的日常、网络热梗……），不限定主人，也尽量不要出现主人；3 张卡吐槽对象要彼此不同，优先结合搜索结果里的当前热点/热梗，台词短、奶声奶气、笑点在反差，theme/hook 里点明吐槽谁、第一句台词是什么。" : ""}
 ${petNames.length > 0 ? `萌宠称呼（硬规则）：用户已在本项目选定萌宠：${petNames.join("、")}。标题、主题、钩子、为什么容易火里就用${petNames.length > 1 ? "这些名字" : `「${petNames[0]}」这个名字`}称呼它，不要改名、不要现编昵称，也禁止出现任何其他萌宠名字（不要假设宇宙库/之前项目里还有别的萌宠）。` : "萌宠称呼（硬规则）：用户还没选定萌宠（第1步跳过或没命名），标题、主题、钩子、为什么容易火里一律只用「小猫/小狗/小兔子/萌宠」这类泛称，禁止出现任何具体萌宠名字，也不要给萌宠现起昵称（团子、豆豆这类也不行）；双宠互动就写「两只小猫」「小猫和小狗」。" }
 ${args.avoid.length > 0 ? `这些灵感已经出过了，不要重复、也不要换个说法重演：${args.avoid.join("；")}。` : ""}
-生成恰好 3 张灵感卡，每张填：title 标题（短、抓眼，像抖音标题）；soloEngine/soloEngineSecondary 结构引擎 id（只单人生活档填、其余填空字符串）；theme 一句话主题（可直接当制作输入，说清谁做什么、看点在哪，约20-40字；唱歌方向 theme 必须含《歌名》-歌手）；hook 开头钩子（前3秒画面或第一句话，从钩子类型库选一种写成具体画面：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，禁止打招呼式铺垫，第一帧主体+冲突+视觉钩子、静音也能看懂）；theme 一句话说清承诺+兑现、陌生人能复述；why 为什么容易火（一句，说清情绪/反差/共鸣/连载性在哪）；duration 建议时长（如「约30秒」）；difficulty 制作难度（简单/中等/较难，后面跟一句原因，如「中等：要两个场景」）；direction 所属方向名；basis 依据的热点/歌曲/爆款选题及出处（一句）。
-灵感要能真拍成萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，按完整人类生活想，正常该是什么就是什么，以内容质量和看点为先；唱歌/说话方向要在 theme 或 hook 里点明唱什么/说什么。简体中文，只说核心不啰嗦。`,
+生成恰好 ${cardCount} 张灵感卡，每张填：title 标题（短、抓眼，像抖音标题）；soloEngine/soloEngineSecondary 结构引擎 id（只单人生活档填、其余填空字符串）；theme 一句话主题（可直接当制作输入，说清谁做什么、看点在哪，约20-40字；唱歌方向 theme 必须含《歌名》-歌手）；hook 开头钩子（前3秒画面或第一句话，从钩子类型库选一种写成具体画面：结果前置/矛盾反差/未完成动作/具体数字/视觉异常/直视镜头，禁止打招呼式铺垫，第一帧主体+冲突+视觉钩子、静音也能看懂）；theme 一句话说清承诺+兑现、陌生人能复述；why 为什么容易火（一句，说清情绪/反差/共鸣/连载性在哪）；duration 建议时长（如「约30秒」）；difficulty 制作难度（简单/中等/较难，后面跟一句原因，如「中等：要两个场景」）；direction 所属方向名；basis 依据的热点/歌曲/爆款选题及出处（一句）。
+灵感要能真拍成萌宠短视频：萌宠就是一个小小的人，人会做什么、能做什么它就能做什么，按完整人类生活想，正常该是什么就是什么，以内容质量和看点为先；唱歌/说话方向要在 theme 或 hook 里点明唱什么/说什么。简体中文，只说核心不啰嗦。${cardNote}`,
         { schema: ideaSchema, timeout_secs: 180 },
       );
       // 灵感卡引擎服务端去重兜底：单人生活档同批主引擎互不重复，
       // 非法/重复的改派未用引擎（优先避开最近已用）；其他档清空。
       const usedEngines = new Set<string>();
-      const dedupedIdeas = result.ideas.slice(0, 3).map((i) => {
+      const dedupedIdeas = result.ideas.slice(0, cardCount).map((i) => {
         if (!solo) return { ...i, soloEngine: "", soloEngineSecondary: "" };
-        let prim = soloEngineOf(i.soloEngine)?.id ?? "";
+        let prim = (args.assignedEngine && soloEngineOf(args.assignedEngine)?.id) || soloEngineOf(i.soloEngine)?.id || "";
         if (!prim || usedEngines.has(prim)) {
           const fresh = SOLO_ENGINES.find((e) => !usedEngines.has(e.id)
             && !(args.avoidEngines ?? []).slice(0, 5).includes(e.id))
@@ -1710,7 +1811,8 @@ ${args.avoid.length > 0 ? `这些灵感已经出过了，不要重复、也不�
         return { ...i, soloEngine: prim, soloEngineSecondary: sec && sec !== prim ? sec : "" };
       });
       return {
-        ideas: dedupedIdeas.map((i) => ({ ...i, direction: DIRECTION_NAMES.includes(i.direction) ? i.direction : (picked === "随机" ? "治愈日常Vlog" : picked) })),
+        searchDigest: digest,
+        ideas: dedupedIdeas.map((i) => ({ ...i, direction: assignedDir || (DIRECTION_NAMES.includes(i.direction) ? i.direction : (picked === "随机" ? "治愈日常Vlog" : picked)) })),
         searched,
         searchNote,
         sources,
